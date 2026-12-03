@@ -9,15 +9,19 @@
   },
   "rewrites": [
     {
-      "source": "/(auth|agent|admin)/(.*)",
+      "source": "/(auth|agent|admin|oauth)/(.*)",
       "destination": "/api/index"
     },
     {
-      "source": "/(profile|health|activities|sync)",
+      "source": "/.well-known/(.*)",
       "destination": "/api/index"
     },
     {
-      "source": "/activities/(.*)",
+      "source": "/(profile|health|activities|sync|mcp)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/(activities|mcp)/(.*)",
       "destination": "/api/index"
     }
   ]

@@ -7,7 +7,9 @@ load_dotenv()
 
 from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
+from starlette.routing import Route  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from langgraph.types import Command  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
@@ -19,6 +21,8 @@ from auth import (  # noqa: E402
     authenticate, client_ip, hash_password, issue_session, login_limiter, owner_email,
     require_user, validate_new_password, verify_password,
 )
+from mcp_server import create_mcp_http_app, current_mcp_user  # noqa: E402
+from oauth_mcp import public_base_url, router as oauth_router, verify_mcp_bearer  # noqa: E402
 
 async def _periodic_purge_tombstones_task():
     try:
@@ -33,6 +37,20 @@ async def _periodic_purge_tombstones_task():
     except asyncio.CancelledError:
         pass
 
+class _McpRouteApp:
+    """Despacha /mcp directamente al ASGI app de MCP sin redirecciones de Mount."""
+
+    def __init__(self, inner_app=None):
+        self.inner_app = inner_app
+
+    async def __call__(self, scope, receive, send):
+        new_scope = {**scope, "path": "/"}
+        await self.inner_app(new_scope, receive, send)
+
+
+mcp_app_holder = _McpRouteApp(create_mcp_http_app())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Purga de tombstones > 30 días al inicio
@@ -44,8 +62,11 @@ async def lifespan(app: FastAPI):
         print(f"[WARN] Error al purgar tombstones en startup: {e}")
 
     task = asyncio.create_task(_periodic_purge_tombstones_task())
+    mcp_app = create_mcp_http_app()
+    mcp_app_holder.inner_app = mcp_app
     try:
-        yield
+        async with mcp_app.router.lifespan_context(mcp_app):
+            yield
     finally:
         task.cancel()
 
@@ -53,8 +74,36 @@ app = FastAPI(title="Mi Diario - Agente", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()],
-    allow_methods=["GET", "POST", "PUT"], allow_headers=["Authorization", "Content-Type"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.middleware("http")
+async def mcp_auth_middleware(request: Request, call_next):
+    """Protege /mcp con OAuth 2.1 Bearer JWT y propaga el user_id al contexto de FastMCP."""
+    if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
+        if request.method == "OPTIONS":
+            return await call_next(request)
+        try:
+            user_id = verify_mcp_bearer(
+                request.headers.get("authorization"),
+                public_base_url(request),
+            )
+        except HTTPException as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": exc.detail},
+                headers=exc.headers or {},
+            )
+        token = current_mcp_user.set(user_id)
+        try:
+            return await call_next(request)
+        finally:
+            current_mcp_user.reset(token)
+    return await call_next(request)
+
+
+app.include_router(oauth_router)
 
 _graph = None
 
@@ -268,6 +317,9 @@ def confirm(body: Confirm, user: str = Depends(auth)):
         raise HTTPException(502, f"Error del modelo: {e}")
     return _result(res)
 
+
+app.router.routes.append(Route("/mcp", endpoint=mcp_app_holder, methods=["GET", "POST", "DELETE"]))
+app.router.routes.append(Route("/mcp/", endpoint=mcp_app_holder, methods=["GET", "POST", "DELETE"]))
 
 DESIGN_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "design"))
 if os.path.isdir(DESIGN_DIR):
