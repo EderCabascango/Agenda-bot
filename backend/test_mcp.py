@@ -234,3 +234,47 @@ def test_mcp_crud_tools(client: TestClient):
     )
     assert delete_ok.status_code == 200
     assert json.loads(delete_ok.json()["result"]["content"][0]["text"])["deleted"] is True
+
+
+@pytest.mark.parametrize("uri", [
+    "https://evil.example/callback",
+    "https://claude.ai.evil.example/callback",
+    "https://claude.ai@evil.example/callback",
+    "https://evil.example\\@claude.ai/callback",
+    "http://claude.ai/callback",
+])
+def test_oauth_rejects_untrusted_redirect(client: TestClient, uri: str):
+    assert client.post("/oauth/register", json={"redirect_uris": [uri]}).status_code == 400
+
+
+def test_consent_page_shows_destination(client: TestClient):
+    uri = "https://claude.ai/api/mcp/auth_callback"
+    client_id = client.post("/oauth/register", json={"redirect_uris": [uri]}).json()["client_id"]
+    page = client.get("/oauth/authorize", params={
+        "response_type": "code", "client_id": client_id, "redirect_uri": uri, "code_challenge": "x",
+    })
+    assert page.status_code == 200
+    assert "<strong>claude.ai</strong>" in page.text
+
+
+@pytest.mark.parametrize("with_resource", [True, False])
+def test_mcp_tokens_rejected_by_app_api(client: TestClient, with_resource: bool):
+    uri = "https://claude.ai/api/mcp/auth_callback"
+    client_id = client.post("/oauth/register", json={"redirect_uris": [uri]}).json()["client_id"]
+    verifier, challenge = _pkce_pair()
+    resp = client.post("/oauth/authorize", follow_redirects=False, data={
+        "response_type": "code", "client_id": client_id, "redirect_uri": uri,
+        "code_challenge": challenge, "email": "owner@example.com", "password": "mi-clave-segura",
+    })
+    code = parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+    data = {"grant_type": "authorization_code", "code": code, "redirect_uri": uri,
+            "client_id": client_id, "code_verifier": verifier}
+    if with_resource:
+        data["resource"] = "http://testserver/mcp"
+    tokens = client.post("/oauth/token", data=data).json()
+    for token in (code, tokens["access_token"], tokens["refresh_token"]):
+        assert client.get("/profile", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+    # La sesión normal de la app sigue funcionando.
+    session = auth.issue_session("me", "owner@example.com")["token"]
+    assert client.get("/profile", headers={"Authorization": f"Bearer {session}"}).status_code == 200

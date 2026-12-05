@@ -24,6 +24,9 @@ ACCESS_TOKEN_MINUTES = 60
 REFRESH_TOKEN_DAYS = 30
 AUTH_CODE_MINUTES = 5
 SCOPES = ["agenda:read", "agenda:write"]
+# Solo Claude (HTTPS) y programas del propio equipo pueden recibir códigos de autorización.
+TRUSTED_HTTPS_HOSTS = ("claude.ai", "claude.com")
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1")
 
 router = APIRouter()
 
@@ -48,10 +51,13 @@ def _is_valid_redirect_uri(uri: str) -> bool:
         parsed = urlparse(uri)
     except Exception:
         return False
-    if parsed.scheme == "https" and bool(parsed.netloc):
-        return True
-    if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
-        return True
+    # Los navegadores tratan "\\" como "/", y urlparse no: se rechaza para que no discrepen.
+    if "\\" in uri or "@" in parsed.netloc:
+        return False
+    if parsed.scheme == "https":
+        return parsed.hostname in TRUSTED_HTTPS_HOSTS
+    if parsed.scheme == "http":
+        return parsed.hostname in LOOPBACK_HOSTS
     return False
 
 
@@ -71,8 +77,11 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> None:
         return
 
     if client_id.startswith("https://"):
+        # El servidor solo descarga metadatos de dominios de confianza (evita SSRF).
+        if not _is_valid_redirect_uri(client_id):
+            raise HTTPException(400, "client_id no reconocido.")
         try:
-            resp = httpx.get(client_id, timeout=3.0, follow_redirects=True)
+            resp = httpx.get(client_id, timeout=3.0, follow_redirects=False)
             resp.raise_for_status()
             meta = resp.json()
         except Exception:
@@ -225,6 +234,8 @@ def _render_authorize_html(params: dict[str, str], error: str = "") -> str:
         for k, v in params.items()
     )
     err_html = f'<div class="err">{html.escape(error)}</div>' if error else ""
+    host = urlparse(params["redirect_uri"]).hostname or ""
+    dest = "un programa en este equipo" if host in LOOPBACK_HOSTS else host
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -252,6 +263,7 @@ def _render_authorize_html(params: dict[str, str], error: str = "") -> str:
   <div class="card">
     <h1>Conectar Claude con Mi Diario</h1>
     <p>Inicia sesión con tu cuenta para autorizar a Claude a consultar y gestionar tus tareas.</p>
+    <p>El acceso se enviará a: <strong>{html.escape(dest)}</strong>. Si no acabas de iniciar esta conexión, cierra esta página.</p>
     {err_html}
     <form method="post" action="/oauth/authorize">
       {hidden}

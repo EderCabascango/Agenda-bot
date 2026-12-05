@@ -100,6 +100,9 @@ def require_user(authorization: str | None = Header(default=None)) -> str:
         raise unauthorized("La sesión ha caducado.")
     except jwt.PyJWTError:
         raise unauthorized("Sesión inválida.")
+    # Las sesiones de la app no llevan "typ"; los tokens y códigos del MCP sí y aquí no valen.
+    if "typ" in payload:
+        raise unauthorized("Sesión inválida.")
     user = str(payload["sub"])
     if int(payload.get("sv", 0)) != db.get_session_version(user):
         raise unauthorized("La sesión se cerró porque la contraseña cambió.")
