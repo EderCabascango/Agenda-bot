@@ -777,25 +777,11 @@
   }
 
 
-  // ── Diario Grid state (15th of current month to 14th of next month) ──
-  const initialDate = new Date();
-  if (initialDate.getDate() < 15) {
-    initialDate.setMonth(initialDate.getMonth() - 1);
-  }
-  let diarioYear  = initialDate.getFullYear();
-  let diarioMonth = initialDate.getMonth(); // 0-indexed
-
-  function getDiarioCycleDates(year, month) {
-    const dates = [];
-    const start = new Date(year, month, 15);
-    const end = new Date(year, month + 1, 14);
-    let curr = new Date(start);
-    while (curr <= end) {
-      dates.push(new Date(curr));
-      curr.setDate(curr.getDate() + 1);
-    }
-    return dates;
-  }
+  // ── Matriz de hábitos: vista (semana / mes / año) y periodo que se está mirando ──
+  const MATRIX_VIEW_KEY = 'diary_matrix_view';
+  let diarioView = localStorage.getItem(MATRIX_VIEW_KEY)
+    || (window.matchMedia('(max-width: 768px)').matches ? 'week' : 'month');
+  let diarioAnchor = new Date();
 
   const TRACKED_ROWS_KEY = 'diary_tracked_rows';
   const DEFAULT_ROWS = [
@@ -865,178 +851,267 @@
 
   let diarioRows = loadTrackedRows();
 
-  // ── Diario Grid Rendering (15th to 14th) ──
+  // ── Matriz de hábitos ──
+  let diarioScrollKey = null; // vista + periodo ya centrados en hoy
+  const MATRIX_STATE_TEXT = { done: 'realizada', partial: 'parcial', missed: 'no realizada', pending: 'pendiente', empty: 'sin actividad' };
+
   function renderDiarioGrid() {
     const table = $('#diario-table');
-    const monthLabel = $('#diario-month-label');
     if (!table) return;
+    const wrap = table.parentElement;
+    const today = todayStr();
+    const isYear = diarioView === 'year';
+    const dates = MatrixCore.periodDates(diarioView, diarioAnchor);
+    const dateStrs = dates.map(toDateStr);
+    const monthShort = d => MONTHS_ES[d.getMonth()].substring(0, 3).toLowerCase();
 
-    const cycleDates = getDiarioCycleDates(diarioYear, diarioMonth);
-
-    if (monthLabel) {
-      const nextMonth = (diarioMonth + 1) % 12;
-      const displayNextMonthName = MONTHS_ES[nextMonth].substring(0, 3);
-      const displayCurrentMonthName = MONTHS_ES[diarioMonth].substring(0, 3);
-      monthLabel.textContent = `15 ${displayCurrentMonthName} - 14 ${displayNextMonthName} ${diarioYear}`;
-    }
+    const first = dates[0], last = dates[dates.length - 1];
+    $('#diario-month-label').textContent = isYear ? `${first.getFullYear()}`
+      : diarioView === 'month' ? `${MONTHS_ES[first.getMonth()]} ${first.getFullYear()}`
+      : `${first.getDate()} ${monthShort(first)} – ${last.getDate()} ${monthShort(last)} ${last.getFullYear()}`;
+    $('#diario-today').hidden = dateStrs.includes(today);
+    document.querySelectorAll('[data-matrix-view]').forEach(b => {
+      b.setAttribute('aria-pressed', String(b.dataset.matrixView === diarioView));
+    });
 
     // Lo que se hace en la app marca la matriz sola: sesiones de enfoque terminadas (estudio,
     // Capital Laboral, lectura) en la fila de su materia, y entrenos completos en "Ejercicio".
-    const linked = (typeof MatrixCore !== 'undefined')
-      ? MatrixCore.linkedMinutes({
-          rows: diarioRows,
-          subjects: loadSubjects(),
-          sessions: loadFocusSessions(),
-          workouts: loadWorkouts(),
-          routines: loadWorkoutRoutines(),
-        }, toDateStr)
-      : {};
-    const linkedMins = (dateStr, rowLabel) => (linked[dateStr] && linked[dateStr][rowLabel]) || 0;
+    const linked = MatrixCore.linkedMinutes({
+      rows: diarioRows,
+      subjects: loadSubjects(),
+      sessions: loadFocusSessions(),
+      workouts: loadWorkouts(),
+      routines: loadWorkoutRoutines(),
+    }, toDateStr);
+    const byDate = {};
+    activities.forEach(a => { if (a && !a.deleted_at) (byDate[a.date] = byDate[a.date] || []).push(a); });
 
-    function getDoneLevel(matching, extraMins) {
-      const doneActs = matching.filter(a => a.completed);
-      if (doneActs.length === 0) return MatrixCore.levelForMinutes(extraMins);
-      let totalMins = extraMins;
-      doneActs.forEach(a => {
-        if (a.startTime && a.endTime) totalMins += SyncCore.activityEndMinutes(a) - SyncCore.activityEndMinutes({ endTime: a.startTime });
-      });
-      if (doneActs.length >= 3 || totalMins >= 120) return 3;
-      if (doneActs.length >= 2 || totalMins >= 60) return 2;
-      return 1;
-    }
+    const cellData = (row, dateStr) => {
+      const matching = MatrixCore.rowActivities(byDate[dateStr], dateStr, row.keys);
+      const extra = (linked[dateStr] && linked[dateStr][row.label]) || 0;
+      return { matching, state: MatrixCore.cellState(matching, isActivityMissed, extra) };
+    };
+    const hasRecord = dateStr => diarioRows.some(r => cellData(r, dateStr).state !== 'empty');
 
-    // Build HTML
-    let html = '<thead><tr>';
-    // First cell: empty corner
-    html += `<th class="act-label" style="border-bottom: 2px solid var(--border-medium);"></th>`;
-    cycleDates.forEach(dateObj => {
-      const dateStr = toDateStr(dateObj);
-      const d = dateObj.getDate();
-      const isToday = dateStr === todayStr();
-      const isWeekend = dateObj.getDay() === 0 || dateObj.getDay() === 6;
-      let headCls = 'day-head';
-      if (isToday) headCls += ' is-today';
-      if (isWeekend) headCls += ' is-weekend';
-      html += `<th class="${headCls}" data-date="${dateStr}" style="border-bottom: 2px solid var(--border-medium);">${d}</th>`;
+    // La semana siempre enseña sus 7 días; mes y año empiezan en el primer día con registro.
+    const start = diarioView === 'week' ? 0 : MatrixCore.firstVisibleIndex(dateStrs, hasRecord, today);
+    const empty = start < 0;
+    wrap.hidden = empty;
+    wrap.dataset.view = diarioView;
+    $('#diario-empty').hidden = !empty;
+    $('#diario-legend').hidden = isYear;
+    $('#diario-legend-year').hidden = !isYear;
+    if (empty) { table.innerHTML = ''; return; }
+
+    const shown = dates.slice(start);
+    const keepScroll = wrap.scrollLeft;
+    table.innerHTML = isYear
+      ? buildYearHTML(shown, cellData, today, monthShort)
+      : buildDaysHTML(shown, cellData, today, monthShort);
+    layoutDiario(keepScroll);
+  }
+
+  // Semana y mes: una fila por actividad y una columna por día.
+  function buildDaysHTML(dates, cellData, today, monthShort) {
+    let html = '<thead><tr><th class="act-label"></th>';
+    dates.forEach(date => {
+      const dateStr = toDateStr(date);
+      const cls = `day-head${dateStr === today ? ' is-today' : ''}`;
+      html += `<th class="${cls}" data-date="${dateStr}"><span>${'DLMXJVS'[date.getDay()]}</span><b>${date.getDate()}</b></th>`;
     });
     html += '</tr></thead><tbody>';
 
     diarioRows.forEach(row => {
-      html += `<tr>`;
-      // Label cell: pure text on white/card background, no colored pills
-      html += `<td class="act-label" title="${escHTML(row.label)}">${escHTML(row.label)}</td>`;
-
-      cycleDates.forEach(dateObj => {
-        const dateStr = toDateStr(dateObj);
-        const d = dateObj.getDate();
-        const monthName = MONTHS_ES[dateObj.getMonth()].substring(0, 3).toLowerCase();
-        const isFuture = dateStr > todayStr();
-        const isToday  = dateStr === todayStr();
-        const matching = MatrixCore.rowActivities(activities, dateStr, row.keys);
-        const extraMins = linkedMins(dateStr, row.label);
-        const state = MatrixCore.cellState(matching, isActivityMissed, extraMins);
-
-        let cls = `act-cell ${state}`;
-        if (state === 'done') cls += ` lvl-${getDoneLevel(matching, extraMins)}`;
-        let statusText = { done: 'realizada', missed: 'no realizada', pending: 'pendiente', empty: 'sin actividad' }[state];
-
-        if (isFuture) cls += ' is-future';
-        if (isToday)  {
-          cls += ' is-today-col';
-          statusText += ', hoy';
-        }
-
-        const ariaLabel = `${row.label}, ${d} ${monthName}: ${statusText}`;
-        const tooltip = `${row.label} – ${d} ${monthName}: ${statusText}`;
-        const tabIdx = isFuture ? '-1' : '0';
-
-        html += `<td class="${cls}" data-date="${escHTML(dateStr)}" data-row="${escHTML(row.label)}" title="${escHTML(tooltip)}" aria-label="${escHTML(ariaLabel)}" role="gridcell" tabindex="${tabIdx}"></td>`;
+      html += `<tr><td class="act-label" title="${escHTML(row.label)}">${escHTML(row.label)}</td>`;
+      dates.forEach(date => {
+        const dateStr = toDateStr(date);
+        const isFuture = dateStr > today;
+        const { matching, state } = cellData(row, dateStr);
+        // Los días futuros se ven como pendientes aunque todavía no tengan nada programado.
+        const shownState = isFuture && state === 'empty' ? 'pending' : state;
+        let text = MATRIX_STATE_TEXT[shownState];
+        if (matching.length > 1) text += ` (${matching.filter(a => a.completed).length} de ${matching.length} bloques)`;
+        let cls = `act-cell ${shownState}`;
+        if (isFuture) cls += state === 'empty' ? ' is-future unplanned' : ' is-future';
+        if (dateStr === today) { cls += ' is-today-col'; text += ', hoy'; }
+        const label = `${row.label}, ${date.getDate()} ${monthShort(date)}: ${text}`;
+        html += `<td class="${cls}" data-date="${dateStr}" data-row="${escHTML(row.label)}" title="${escHTML(label)}" aria-label="${escHTML(label)}" role="gridcell" tabindex="${isFuture ? '-1' : '0'}"></td>`;
       });
-      html += `</tr>`;
+      html += '</tr>';
     });
-
-    html += '</tbody>';
-    table.setAttribute('role', 'grid');
-    table.setAttribute('aria-label', 'Matriz del ciclo mensual de hábitos');
-    table.innerHTML = html;
-    scrollDiarioToToday(table);
-
-    // ── Click or Keyboard Enter/Space to toggle: find matching activity and toggle it ──
-    table.querySelectorAll('.act-cell:not(.is-future)').forEach(cell => {
-      const toggleAction = () => {
-        const dateStr  = cell.dataset.date;
-        const rowLabel = cell.dataset.row;
-        const rowDef   = diarioRows.find(r => r.label === rowLabel);
-        if (!rowDef) return;
-
-        // Find matching activity for that day
-        const matching = activities.find(a =>
-          a.date === dateStr &&
-          !a.deleted_at &&
-          rowDef.keys.some(k => a.title.toLowerCase().includes(k))
-        );
-
-        if (matching) {
-          matching.completed = !matching.completed;
-          matching.updated_at = new Date().toISOString();
-          matching.base_version = matching.version || 1;
-          matching.version = (matching.version || 1) + 1;
-          saveActivities(activities);
-          enqueueChange({ ...matching, collection: 'activities' });
-          renderDiarioGrid();
-          renderDashboard_stats();
-          renderActivityList();
-          showToast(
-            matching.completed ? `${matching.title}` : `${matching.title}`,
-            matching.completed ? 'check_circle' : 'radio_button_unchecked',
-            matching.completed ? 'var(--accent-amber)' : 'var(--text-muted)'
-          );
-        } else {
-          // Create a new activity for that day and mark it completed (amber)
-          const newAct = {
-            id: uid(),
-            title: rowDef.label,
-            date: dateStr,
-            startTime: '08:00',
-            endTime: '09:00',
-            description: 'Registrado desde la matriz del ciclo mensual',
-            priority: 'medium',
-            tags: ['diario'],
-            completed: true,
-            updated_at: new Date().toISOString(),
-            version: 1
-          };
-          activities.push(newAct);
-          saveActivities(activities);
-          enqueueChange({ ...newAct, collection: 'activities' });
-          renderDiarioGrid();
-          renderDashboard_stats();
-          renderActivityList();
-          showToast(`${newAct.title}`, 'check_circle', 'var(--accent-amber)');
-        }
-      };
-
-      cell.addEventListener('click', toggleAction);
-      cell.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          toggleAction();
-        }
-      });
-    });
+    return html + '</tbody>';
   }
 
-  // En pantallas estrechas la matriz se desplaza: al abrir un ciclo se deja el día de hoy a la vista.
-  // Los re-renderizados posteriores respetan donde la haya dejado el usuario.
-  let diarioScrolledCycle = null;
-  function scrollDiarioToToday(table) {
+  // Año: una columna por semana y una celda por día, coloreada según el cumplimiento.
+  function buildYearHTML(dates, cellData, today, monthShort) {
+    const weeks = [];
+    dates.forEach((date, i) => {
+      const weekday = (date.getDay() + 6) % 7;
+      if (i === 0 || weekday === 0) weeks.push(Array(7).fill(null));
+      weeks[weeks.length - 1][weekday] = date;
+    });
+
+    let html = '<thead><tr><th class="act-label"></th>';
+    let lastMonth = -1;
+    weeks.forEach(week => {
+      const date = week.find(Boolean);
+      const isNewMonth = date.getMonth() !== lastMonth;
+      lastMonth = date.getMonth();
+      const isToday = week.some(d => d && toDateStr(d) === today);
+      html += `<th class="week-head${isToday ? ' is-today' : ''}">${isNewMonth ? `<b>${monthShort(date)}</b>` : ''}</th>`;
+    });
+    html += '</tr></thead><tbody>';
+
+    for (let weekday = 0; weekday < 7; weekday++) {
+      html += `<tr><td class="act-label">${'LMXJVSD'[weekday]}</td>`;
+      weeks.forEach(week => {
+        const date = week[weekday];
+        if (!date) { html += '<td></td>'; return; }
+        const dateStr = toDateStr(date);
+        const cells = diarioRows.map(row => cellData(row, dateStr));
+        const ratio = MatrixCore.dayCompliance(cells.map(c => MatrixCore.cellScore(c.state, c.matching)));
+        const isFuture = dateStr > today;
+        let cls, text;
+        if (isFuture) { cls = 'year-future'; text = 'por venir'; }
+        else if (ratio === null) { cls = 'year-empty'; text = 'sin actividad'; }
+        else {
+          cls = `year-${MatrixCore.complianceLevel(ratio)}`;
+          text = `${Math.round(ratio * 100)} % cumplido`;
+        }
+        if (dateStr === today) { cls += ' is-today-col'; text += ', hoy'; }
+        const label = `${date.getDate()} ${monthShort(date)}: ${text}`;
+        html += `<td class="year-cell ${cls}" data-date="${dateStr}" title="${label}" aria-label="${label}" role="gridcell" tabindex="${isFuture ? '-1' : '0'}"></td>`;
+      });
+      html += '</tr>';
+    }
+    return html + '</tbody>';
+  }
+
+  // Ajusta el ancho de las columnas para que siempre quepa un número entero de ellas (nada queda
+  // cortado a la derecha) y deja hoy centrado al abrir la vista o cambiar de periodo.
+  function layoutDiario(keepScroll) {
+    const table = $('#diario-table');
+    const wrap = table?.parentElement;
+    if (!wrap || !wrap.clientWidth) { diarioScrollKey = null; return; } // vista oculta
+    const heads = [...table.querySelectorAll('thead th:not(.act-label)')];
+    if (!heads.length) return;
+
+    const isYear = diarioView === 'year';
+    const gap = 2;
+    const min = isYear ? 13 : 28;
+    const max = isYear ? 18 : 72;
+    let labelWidth = isYear ? 22 : Math.round(Math.min(120, Math.max(84, wrap.clientWidth * 0.27)));
+    // En teléfonos estrechos se recortan los nombres para que la semana muestre sus 7 días.
+    if (diarioView === 'week') labelWidth = Math.max(60, Math.min(labelWidth, wrap.clientWidth - gap * 2 - 7 * (min + gap)));
+    const room = wrap.clientWidth - labelWidth - gap * 2;
+    const visible = Math.max(1, Math.min(heads.length, Math.floor(room / (min + gap))));
+    const width = Math.min(max, room / visible - gap);
+    table.style.setProperty('--mx-label', `${labelWidth}px`);
+    table.style.setProperty('--mx-col', `${width}px`);
+    table.style.width = `${labelWidth + gap * 2 + heads.length * (width + gap)}px`;
+    wrap.style.scrollPaddingLeft = `${labelWidth + gap * 2}px`;
+
+    const key = `${diarioView}:${toDateStr(MatrixCore.periodDates(diarioView, diarioAnchor)[0])}:${wrap.clientWidth}`;
+    if (diarioScrollKey === key) {
+      if (keepScroll !== undefined) wrap.scrollLeft = keepScroll;
+      return;
+    }
+    diarioScrollKey = key;
+    const todayIndex = heads.findIndex(th => th.classList.contains('is-today'));
+    const firstShown = Math.max(0, Math.min(heads.length - visible, todayIndex - Math.floor((visible - 1) / 2)));
+    wrap.scrollLeft = todayIndex < 0 ? 0 : firstShown * (width + gap);
+  }
+
+  function setDiarioView(view, anchor) {
+    diarioView = view;
+    diarioAnchor = anchor;
+    diarioScrollKey = null;
+    localStorage.setItem(MATRIX_VIEW_KEY, view);
+    renderDiarioGrid();
+  }
+
+  // Clic en una celda: marca o desmarca todos los bloques de ese día; si no hay ninguno, lo registra.
+  // En la vista anual abre la semana de ese día.
+  function activateDiarioCell(cell) {
+    if (cell.classList.contains('year-cell')) {
+      setDiarioView('week', new Date(`${cell.dataset.date}T12:00:00`));
+      return;
+    }
+    const dateStr = cell.dataset.date;
+    const rowDef = diarioRows.find(r => r.label === cell.dataset.row);
+    if (!rowDef) return;
+
+    const matching = MatrixCore.rowActivities(activities, dateStr, rowDef.keys);
+    if (matching.length) {
+      toggleActivityGroup(matching.map(a => a.id));
+      return;
+    }
+    const newAct = {
+      id: uid(),
+      title: rowDef.label,
+      date: dateStr,
+      startTime: '08:00',
+      endTime: '09:00',
+      description: 'Registrado desde la matriz de hábitos',
+      priority: 'medium',
+      tags: ['diario'],
+      completed: true,
+      updated_at: new Date().toISOString(),
+      version: 1
+    };
+    activities.push(newAct);
+    saveActivities(activities);
+    enqueueChange({ ...newAct, collection: 'activities' });
+    renderDashboard();
+    renderActivityList();
+    showToast(newAct.title, 'check_circle', 'var(--accent-amber)');
+  }
+
+  function initDiarioControls() {
+    const table = $('#diario-table');
+    if (!table) return;
     const wrap = table.parentElement;
-    if (!wrap || !wrap.clientWidth) return; // vista oculta: se hará cuando se muestre
-    const cycle = `${diarioYear}-${diarioMonth}`;
-    if (diarioScrolledCycle === cycle) return;
-    diarioScrolledCycle = cycle;
-    const today = table.querySelector('th.day-head.is-today');
-    wrap.scrollLeft = today ? Math.max(0, today.offsetLeft + today.offsetWidth * 3 - wrap.clientWidth) : 0;
+    document.querySelectorAll('[data-matrix-view]').forEach(btn => {
+      btn.addEventListener('click', () => setDiarioView(btn.dataset.matrixView, new Date()));
+    });
+    const step = dir => setDiarioView(diarioView, MatrixCore.shiftAnchor(diarioView, diarioAnchor, dir));
+    $('#diario-prev')?.addEventListener('click', () => step(-1));
+    $('#diario-next')?.addEventListener('click', () => step(1));
+    $('#diario-today')?.addEventListener('click', () => setDiarioView(diarioView, new Date()));
+
+    // Sin barra de desplazamiento: en el teléfono se desliza y con ratón se arrastra.
+    let drag = null;
+    let dragged = false;
+    wrap.addEventListener('pointerdown', e => {
+      dragged = false;
+      if (e.pointerType === 'mouse' && e.button === 0) drag = { x: e.clientX, left: wrap.scrollLeft };
+    });
+    window.addEventListener('pointermove', e => {
+      if (!drag || (!dragged && Math.abs(e.clientX - drag.x) < 6)) return;
+      dragged = true;
+      wrap.classList.add('is-dragging');
+      wrap.scrollLeft = drag.left - (e.clientX - drag.x);
+    });
+    window.addEventListener('pointerup', () => {
+      drag = null;
+      wrap.classList.remove('is-dragging');
+    });
+
+    const cellFrom = e => e.target.closest('.act-cell:not(.is-future), .year-cell:not(.year-future)');
+    table.addEventListener('click', e => {
+      const cell = cellFrom(e);
+      if (cell && !dragged) activateDiarioCell(cell);
+    });
+    table.addEventListener('keydown', e => {
+      const cell = cellFrom(e);
+      if (cell && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        activateDiarioCell(cell);
+      }
+    });
+
+    // Al mostrarse el panel o girar el teléfono cambia el ancho: se recalculan las columnas.
+    if (window.ResizeObserver) new ResizeObserver(() => layoutDiario()).observe(wrap);
   }
 
   // Lightweight stats-only refresh (no full re-render loop)
@@ -8293,16 +8368,7 @@ SIEMPRE devuelve un JSON válido.
     refreshProfileFromServer();
 
     // Diario nav buttons
-    $('#diario-prev')?.addEventListener('click', () => {
-      diarioMonth--;
-      if (diarioMonth < 0) { diarioMonth = 11; diarioYear--; }
-      renderDiarioGrid();
-    });
-    $('#diario-next')?.addEventListener('click', () => {
-      diarioMonth++;
-      if (diarioMonth > 11) { diarioMonth = 0; diarioYear++; }
-      renderDiarioGrid();
-    });
+    initDiarioControls();
 
     // Notification panel
     $('#notif-clear-all')?.addEventListener('click', () => {

@@ -1,6 +1,6 @@
 /**
  * matrix-core.js
- * Vinculación automática de la matriz del ciclo mensual con lo que se hace en la app:
+ * Vinculación automática de la matriz de hábitos con lo que se hace en la app:
  * - Sesiones de enfoque terminadas (estudio, Capital Laboral, lectura) marcan la fila vinculada
  *   a su materia/habilidad/libro (o la que coincida por nombre).
  * - Entrenos: solo cuentan los completos (todas las series de la rutina; un entreno libre cuenta al guardarse).
@@ -101,13 +101,6 @@
     return out;
   }
 
-  /** Intensidad de la celda (1-3) a partir de minutos, igual que las actividades. */
-  function levelForMinutes(minutes) {
-    if (minutes >= 120) return 3;
-    if (minutes >= 60) return 2;
-    return minutes > 0 ? 1 : 0;
-  }
-
   /** Actividades de un día que pertenecen a una fila (sin distinguir tildes ni mayúsculas). */
   function rowActivities(activities, dateStr, keys) {
     const wanted = (keys || []).map(normalize).filter(Boolean);
@@ -116,14 +109,78 @@
   }
 
   /**
-   * Estado de una celda. Con varios bloques el mismo día: realizada si alguno se hizo,
-   * pendiente si alguno aún no ha vencido y no realizada solo si vencieron todos.
+   * Estado de una celda. Con varios bloques el mismo día: realizada si se hicieron todos y parcial
+   * si solo algunos. Lo hecho en la app (sesión o entreno) completa un día de un bloque o sin
+   * bloques; con varios bloques cuenta como parcial. No realizada solo si vencieron todos.
    */
   function cellState(matching, isMissed, extraMinutes = 0) {
-    if (extraMinutes > 0 || matching.some(a => a.completed)) return 'done';
+    const done = matching.filter(a => a.completed).length;
+    if (matching.length && done === matching.length) return 'done';
+    if (extraMinutes > 0 && matching.length <= 1) return 'done';
+    if (done > 0 || extraMinutes > 0) return 'partial';
     if (!matching.length) return 'empty';
     return matching.every(isMissed) ? 'missed' : 'pending';
   }
 
-  return { normalize, findRowByLabel, rowForSubject, exerciseRow, isWorkoutComplete, linkedMinutes, levelForMinutes, rowActivities, cellState };
+  /** Cumplimiento de una celda (0 a 1), o null si ese día no había nada. */
+  function cellScore(state, matching) {
+    if (state === 'empty') return null;
+    if (state === 'done') return 1;
+    if (state !== 'partial') return 0;
+    const done = matching.filter(a => a.completed).length;
+    return done ? done / matching.length : 0.5;
+  }
+
+  /** Cumplimiento del día a partir de las celdas con actividad; null si no hubo ninguna. */
+  function dayCompliance(scores) {
+    const real = scores.filter(s => s !== null);
+    return real.length ? real.reduce((a, b) => a + b, 0) / real.length : null;
+  }
+
+  /** Nivel de color de la vista anual: 0 (0 %), 1 (1-49 %), 2 (50-99 %), 3 (100 %). */
+  function complianceLevel(ratio) {
+    if (ratio >= 1) return 3;
+    if (ratio >= 0.5) return 2;
+    return ratio > 0 ? 1 : 0;
+  }
+
+  /** Días del periodo que contiene `anchor`: semana (lunes a domingo), mes o año calendario. */
+  function periodDates(view, anchor) {
+    const y = anchor.getFullYear(), m = anchor.getMonth(), d = anchor.getDate();
+    let start, end;
+    if (view === 'week') {
+      start = new Date(y, m, d - (anchor.getDay() + 6) % 7);
+      end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    } else if (view === 'year') {
+      start = new Date(y, 0, 1);
+      end = new Date(y, 11, 31);
+    } else {
+      start = new Date(y, m, 1);
+      end = new Date(y, m + 1, 0);
+    }
+    const dates = [];
+    for (let x = start; x <= end; x = new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1)) dates.push(x);
+    return dates;
+  }
+
+  function shiftAnchor(view, anchor, dir) {
+    const y = anchor.getFullYear(), m = anchor.getMonth(), d = anchor.getDate();
+    if (view === 'week') return new Date(y, m, d + 7 * dir);
+    if (view === 'year') return new Date(y + dir, 0, 1);
+    return new Date(y, m + dir, 1);
+  }
+
+  /**
+   * Índice del primer día que se dibuja: el primero con registro (o hoy, si aún no hay ninguno).
+   * Un periodo futuro se muestra entero; uno pasado sin registros devuelve -1.
+   */
+  function firstVisibleIndex(dateStrs, hasRecord, today) {
+    const first = dateStrs.findIndex(d => d <= today && hasRecord(d));
+    if (first >= 0) return first;
+    const now = dateStrs.indexOf(today);
+    if (now >= 0) return now;
+    return dateStrs[0] > today ? 0 : -1;
+  }
+
+  return { normalize, findRowByLabel, rowForSubject, exerciseRow, isWorkoutComplete, linkedMinutes, rowActivities, cellState, cellScore, dayCompliance, complianceLevel, periodDates, shiftAnchor, firstVisibleIndex };
 });

@@ -67,13 +67,6 @@ test('MatrixCore - Vinculación de la matriz', async (t) => {
     assert.equal(out['2026-10-19'], undefined, 'rutina a medias no marca');
     assert.deepEqual(out['2026-10-18'], { 'Ejercicio': 25 });
   });
-
-  await t.test('4. Intensidad por minutos', () => {
-    assert.equal(M.levelForMinutes(0), 0);
-    assert.equal(M.levelForMinutes(20), 1);
-    assert.equal(M.levelForMinutes(60), 2);
-    assert.equal(M.levelForMinutes(150), 3);
-  });
 });
 
 test('cellState: no realizada solo si vencieron todos los bloques', () => {
@@ -89,4 +82,39 @@ test('cellState: no realizada solo si vencieron todos los bloques', () => {
   assert.strictEqual(core.cellState(matching, () => true), 'missed');
   assert.strictEqual(core.cellState([{ completed: true }], () => true), 'done');
   assert.strictEqual(core.cellState([], () => true), 'empty');
+});
+
+test('cellState con varios bloques: parcial hasta completarlos todos', () => {
+  const two = [{ completed: true }, { completed: false }];
+  assert.strictEqual(M.cellState(two, () => true), 'partial');
+  assert.strictEqual(M.cellState([{ completed: true }, { completed: true }], () => true), 'done');
+  assert.strictEqual(M.cellState([{}, {}], () => false, 30), 'partial', 'sesión suelta con dos bloques');
+  assert.strictEqual(M.cellState([{}], () => true, 30), 'done', 'sesión con un solo bloque');
+  assert.strictEqual(M.cellState([], () => true, 30), 'done');
+});
+
+test('Cumplimiento del día', () => {
+  assert.strictEqual(M.cellScore('partial', [{ completed: true }, {}]), 0.5);
+  assert.strictEqual(M.dayCompliance([1, 0, null]), 0.5);
+  assert.strictEqual(M.dayCompliance([null]), null);
+  assert.deepEqual([0, 0.2, 0.5, 1].map(M.complianceLevel), [0, 1, 2, 3]);
+});
+
+test('Periodos: semana de lunes a domingo, mes y año calendario', () => {
+  const anchor = new Date(2026, 11, 8);
+  const week = M.periodDates('week', anchor).map(localDate);
+  assert.deepEqual([week.length, week[0], week[6]], [7, '2026-12-07', '2026-12-13']);
+  assert.strictEqual(M.periodDates('month', anchor).length, 31);
+  assert.strictEqual(M.periodDates('year', anchor).length, 365);
+  assert.strictEqual(localDate(M.shiftAnchor('month', new Date(2027, 0, 31), 1)), '2027-02-01');
+  assert.strictEqual(localDate(M.shiftAnchor('week', anchor, -1)), '2026-12-01');
+});
+
+test('Primer día visible', () => {
+  const days = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'];
+  const on = d => x => x === d;
+  assert.strictEqual(M.firstVisibleIndex(days, on('2026-12-02'), '2026-12-03'), 1);
+  assert.strictEqual(M.firstVisibleIndex(days, on('2026-12-04'), '2026-12-03'), 2, 'un registro futuro no oculta hoy');
+  assert.strictEqual(M.firstVisibleIndex(days, () => false, '2026-11-30'), 0, 'periodo futuro entero');
+  assert.strictEqual(M.firstVisibleIndex(days, () => false, '2027-01-01'), -1, 'pasado sin registros');
 });

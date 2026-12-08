@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:8000 https://*.ts.net https://agenda-bot-omega.vercel.app;" />
   <link rel="stylesheet" href="fonts/material-icons-round.css" />
-  <link rel="stylesheet" href="style.css?v=19" />
+  <link rel="stylesheet" href="style.css?v=20" />
 </head>
 <body>
 
@@ -171,25 +171,42 @@
             <div class="db-left-section" style="display: flex; flex-direction: column; gap: 24px;">
               
               <!-- Matriz del ciclo mensual (GitHub-style activity execution matrix) -->
-              <div class="db-panel db-panel--wide">
+              <div class="db-panel db-panel--wide db-panel--matrix">
                 <div class="db-panel-header">
                   <span class="material-icons-round">calendar_view_month</span>
-                  <h3>Matriz del Ciclo Mensual</h3>
-                  <div class="db-cycle-nav">
-                    <button class="diario-nav-btn material-icons-round" id="diario-prev">chevron_left</button>
-                    <span id="diario-month-label"></span>
-                    <button class="diario-nav-btn material-icons-round" id="diario-next">chevron_right</button>
+                  <h3>Matriz de hábitos</h3>
+                  <div class="diario-views" role="group" aria-label="Vista de la matriz">
+                    <button type="button" data-matrix-view="week">Semana</button>
+                    <button type="button" data-matrix-view="month">Mes</button>
+                    <button type="button" data-matrix-view="year">Año</button>
                   </div>
                 </div>
-                <div class="diario-table-wrap">
-                  <table class="diario-table" id="diario-table" role="grid" aria-label="Matriz del ciclo mensual de hábitos"></table>
+                <div class="db-cycle-nav">
+                  <button class="diario-nav-btn material-icons-round" id="diario-prev" aria-label="Periodo anterior">chevron_left</button>
+                  <span id="diario-month-label" aria-live="polite"></span>
+                  <button class="diario-nav-btn material-icons-round" id="diario-next" aria-label="Periodo siguiente">chevron_right</button>
+                  <button type="button" class="diario-today-btn" id="diario-today" hidden>Hoy</button>
                 </div>
-                <!-- Leyenda mínima accesible -->
+                <div class="diario-table-wrap">
+                  <table class="diario-table" id="diario-table" role="grid" aria-label="Matriz de hábitos"></table>
+                </div>
+                <p class="diario-empty" id="diario-empty" hidden>Sin registros en este periodo.</p>
+                <!-- Leyenda: una para semana/mes y otra para el año -->
                 <div class="diario-legend" id="diario-legend" aria-label="Leyenda de la matriz">
-                  <div class="legend-item"><span class="legend-box is-empty"></span><span>Sin actividad</span></div>
-                  <div class="legend-item"><span class="legend-box is-pending"></span><span>Pendiente</span></div>
                   <div class="legend-item"><span class="legend-box is-done"></span><span>Realizada</span></div>
+                  <div class="legend-item"><span class="legend-box is-partial"></span><span>Parcial</span></div>
+                  <div class="legend-item"><span class="legend-box is-pending"></span><span>Pendiente</span></div>
                   <div class="legend-item"><span class="legend-box is-missed"></span><span>No realizada</span></div>
+                  <div class="legend-item"><span class="legend-box is-empty"></span><span>Sin actividad</span></div>
+                  <div class="legend-item"><span class="legend-box is-today"></span><span>Hoy</span></div>
+                </div>
+                <div class="diario-legend" id="diario-legend-year" aria-label="Leyenda del año" hidden>
+                  <div class="legend-item"><span class="legend-box year-0"></span><span>0 %</span></div>
+                  <div class="legend-item"><span class="legend-box year-1"></span><span>1–49 %</span></div>
+                  <div class="legend-item"><span class="legend-box year-2"></span><span>50–99 %</span></div>
+                  <div class="legend-item"><span class="legend-box year-3"></span><span>100 %</span></div>
+                  <div class="legend-item"><span class="legend-box is-pending"></span><span>Por venir</span></div>
+                  <div class="legend-item"><span class="legend-box is-empty"></span><span>Sin actividad</span></div>
                   <div class="legend-item"><span class="legend-box is-today"></span><span>Hoy</span></div>
                 </div>
                 <!-- Add custom activity row -->
@@ -1994,10 +2011,10 @@
   <script src="stats-core.js?v=9"></script>
   <script src="ambient-core.js?v=2"></script>
   <script src="meditation-core.js?v=1"></script>
-  <script src="matrix-core.js?v=2"></script>
+  <script src="matrix-core.js?v=3"></script>
   <script src="graph-core.js?v=2"></script>
   <script src="workout-core.js?v=2"></script>
   <script src="notes-core.js?v=2"></script>
-  <script src="app.js?v=23"></script>
+  <script src="app.js?v=24"></script>
 </body>
 </html>
