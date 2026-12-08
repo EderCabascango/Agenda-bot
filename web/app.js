@@ -485,15 +485,34 @@
     if (el('stat-high'))      el('stat-high').textContent      = high;
     if (el('stat-hours'))     el('stat-hours').textContent     = hours;
 
+    // Los bloques seguidos del mismo título se muestran como una sola tarjeta (los datos no cambian).
+    const todayGroups = SyncCore.groupConsecutiveActivities(todayActs);
+    const pendingGroups = todayGroups.filter(g => !g.completed).length;
+    // Un mismo título repartido en varias tarjetas muestra además su tiempo total del día.
+    const titleTotals = {};
+    todayGroups.forEach(g => {
+      const t = titleTotals[g.key] || (titleTotals[g.key] = { cards: 0, minutes: 0 });
+      t.cards++;
+      t.minutes += g.minutes;
+    });
+    const groupTimeInfo = g => {
+      const parts = [];
+      if (g.items.length > 1) parts.push(formatMinutes(g.minutes));
+      const total = titleTotals[g.key];
+      if (total.cards > 1 && total.minutes > 0) parts.push(`${formatMinutes(total.minutes)} hoy`);
+      if (g.doneCount > 0 && !g.completed) parts.push(`${g.doneCount}/${g.items.length} bloques`);
+      return parts.join(' · ');
+    };
+
     // ── Greeting Header (perfil + resumen del día; las materias viven en Estudio) ──
     renderProfileUI();
     const subtextEl = $('#greeting-subtext');
     if (subtextEl) {
       subtextEl.textContent = todayActs.length === 0
         ? 'No tienes actividades programadas para hoy'
-        : pending === 0
-          ? `Completaste las ${todayActs.length} actividades de hoy`
-          : `Tienes ${pending} de ${todayActs.length} actividades pendientes hoy`;
+        : pendingGroups === 0
+          ? `Completaste las ${todayGroups.length} actividades de hoy`
+          : `Tienes ${pendingGroups} de ${todayGroups.length} actividades pendientes hoy`;
     }
 
     // ── Agenda de Hoy Side Panel ──
@@ -541,22 +560,19 @@
         const overdueActs = [];
         const mainStreamActs = [];
 
-        todayActs.forEach(a => {
-          let isOverdue = false;
-          if (a.endTime && !a.completed) {
-            const [eh, em] = a.endTime.split(':').map(Number);
-            const endMin = eh * 60 + em;
-            if (nowMinutes > endMin) isOverdue = true;
-          }
-          if (isOverdue) overdueActs.push(a);
-          else mainStreamActs.push(a);
+        todayGroups.forEach(g => {
+          const isOverdue = !g.completed && g.end !== null && nowMinutes > g.end;
+          (isOverdue ? overdueActs : mainStreamActs).push(g);
         });
 
         // Helper renderer for a single agenda item
-        const renderItemHTML = (a, isOverdue = false) => {
-          const timeSlot = a.startTime ? (a.endTime ? `${a.startTime} - ${a.endTime}` : a.startTime) : 'Horario no definido';
+        const renderItemHTML = (g, isOverdue = false) => {
+          // Los botones de enfoque y entreno actúan sobre el primer bloque sin hacer.
+          const a = g.items.find(x => !x.completed) || g.items[0];
+          const timeSlot = g.startTime ? (g.endTime ? `${g.startTime} - ${g.endTime}` : g.startTime) : 'Horario no definido';
           const tag = (a.tags && a.tags[0]) ? a.tags[0] : 'General';
-          const isDone = a.completed;
+          const isDone = g.completed;
+          const extra = groupTimeInfo(g);
 
           // Check if focus is allowed for this activity
           const settings = loadSettings();
@@ -565,12 +581,8 @@
             : ((typeof FocusCore !== 'undefined' && FocusCore.shouldAllowFocusDefault) ? FocusCore.shouldAllowFocusDefault(a, settings) : false);
 
           let inProgress = false;
-          if (a.startTime && a.endTime && !isDone && !isOverdue) {
-            const [sh, sm] = a.startTime.split(':').map(Number);
-            const [eh, em] = a.endTime.split(':').map(Number);
-            const startMin = sh * 60 + sm;
-            const endMin = eh * 60 + em;
-            if (nowMinutes >= startMin && nowMinutes <= endMin) inProgress = true;
+          if (g.start !== null && g.endTime && !isDone && !isOverdue) {
+            if (nowMinutes >= g.start && nowMinutes <= g.end) inProgress = true;
           }
 
           let statusLabel = 'Programado';
@@ -591,12 +603,12 @@
             <div class="agenda-time-block">
               <p class="agenda-time-slot">${escHTML(timeSlot)}</p>
               <div class="agenda-item ${statusClass}">
-                <button class="agenda-check-btn" data-agenda-toggle="${a.id}" title="Marcar/Desmarcar">
+                <button class="agenda-check-btn" data-agenda-toggle="${g.items.map(x => x.id).join(',')}" title="Marcar/Desmarcar">
                   <span class="material-icons-round">${isDone ? 'check_circle' : 'radio_button_unchecked'}</span>
                 </button>
                 <div style="flex:1; min-width:0; margin:0 8px;">
                   <p class="agenda-item-title ${isDone ? 'done-text' : ''}">${escHTML(a.title)}</p>
-                  <p class="agenda-item-sub">${escHTML(tag)} • <span class="status-text">${statusLabel}</span></p>
+                  <p class="agenda-item-sub">${escHTML(tag)} • <span class="status-text">${statusLabel}</span>${extra ? ` • ${extra}` : ''}</p>
                 </div>
                 ${!isDone && isFocusAllowed ? `
                   <button class="btn-agenda-focus" data-agenda-focus="${a.id}" title="Iniciar Enfoque de Estudio">
@@ -631,17 +643,17 @@
               <span class="material-icons-round overdue-chevron" id="overdue-chevron" style="font-size:18px; color:var(--text-muted); cursor:pointer; margin-left:4px;">expand_more</span>
             </div>
             <div class="overdue-list-container" id="overdue-list-container" style="display:none; margin-bottom:16px;">
-              ${overdueActs.sort((a,b) => (a.startTime||'').localeCompare(b.startTime||'')).map(a => renderItemHTML(a, true)).join('')}
+              ${overdueActs.map(g => renderItemHTML(g, true)).join('')}
             </div>
           `;
         }
 
         // Render Main Stream (Current, Upcoming, Completed)
-        const sortedMain = [...mainStreamActs].sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+        const sortedMain = mainStreamActs;
         if (sortedMain.length === 0 && overdueActs.length > 0) {
           html += `<p style="font-size:0.82rem; color:var(--text-muted); text-align:center; padding:12px 0;">No quedan tareas pendientes para el resto del día.</p>`;
         } else {
-          html += sortedMain.map(a => renderItemHTML(a, false)).join('');
+          html += sortedMain.map(g => renderItemHTML(g, false)).join('');
         }
 
         timeline.innerHTML = html;
@@ -668,16 +680,25 @@
             tomorrow.setDate(tomorrow.getDate() + 1);
             const tomorrowStr = toDateStr(tomorrow);
 
-            overdueActs.forEach(a => {
+            let moved = 0;
+            let alreadyThere = 0;
+            overdueActs.flatMap(g => g.items).filter(a => !a.completed).forEach(a => {
+              // Si mañana ya tiene ese bloque (p. ej. del horario semanal), moverlo lo duplicaría.
+              if (SyncCore.findDuplicateActivity(activities, { ...a, date: tomorrowStr })) {
+                alreadyThere++;
+                return;
+              }
               a.date = tomorrowStr;
               a.updated_at = new Date().toISOString();
               a.base_version = a.version || 1;
               a.version = (a.version || 1) + 1;
               enqueueChange(a);
+              moved++;
             });
             saveActivities(activities);
             renderDashboard();
-            showToast(`${overdueActs.length} tareas movidas a mañana ✓`, 'schedule', 'var(--accent-amber)');
+            const note = alreadyThere ? ` · ${alreadyThere} ya estaban mañana` : '';
+            showToast(`${moved} tareas movidas a mañana${note}`, 'schedule', 'var(--accent-amber)');
           });
         }
 
@@ -685,7 +706,7 @@
         timeline.querySelectorAll('[data-agenda-toggle]').forEach(btn => {
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
-            toggleActivity(btn.dataset.agendaToggle);
+            toggleActivityGroup(btn.dataset.agendaToggle.split(','));
           });
         });
 
@@ -709,30 +730,37 @@
     // ── Habits checklist (today's activities as interactive habit items) ──
     const habitsList = $('#db-habits-list');
     if (habitsList) {
-      const sorted = [...todayActs].sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
-      if (sorted.length === 0) {
+      if (todayGroups.length === 0) {
         habitsList.innerHTML = `<p style="font-size:0.82rem;color:var(--text-muted);padding:8px 0;">No hay actividades para hoy.</p>`;
       } else {
-        habitsList.innerHTML = sorted.map(a => {
-          const tagColor = a.tags && a.tags[0] ? getCategoryColor(a.tags[0]) : '#9CA3AF';
-          const timeStr = a.startTime ? (a.endTime ? `${a.startTime} – ${a.endTime}` : a.startTime) : '';
-          return `<div class="db-habit-item ${a.completed ? 'done' : ''}" data-habit-toggle="${a.id}">
+        habitsList.innerHTML = todayGroups.map(g => {
+          const tags = g.items[0].tags;
+          const tagColor = tags && tags[0] ? getCategoryColor(tags[0]) : '#9CA3AF';
+          const range = g.startTime ? (g.endTime ? `${g.startTime} – ${g.endTime}` : g.startTime) : '';
+          const timeStr = [range, groupTimeInfo(g)].filter(Boolean).join(' · ');
+          return `<div class="db-habit-item ${g.completed ? 'done' : ''}" data-habit-toggle="${g.items.map(x => x.id).join(',')}">
             <div class="db-habit-check"></div>
             <span class="db-habit-dot" style="background:${tagColor}"></span>
-            <span class="db-habit-label">${escHTML(a.title)}</span>
+            <span class="db-habit-label">${escHTML(g.title)}</span>
             ${timeStr ? `<span class="db-habit-time">${timeStr}</span>` : ''}
           </div>`;
         }).join('');
         habitsList.querySelectorAll('[data-habit-toggle]').forEach(item => {
-          item.addEventListener('click', () => toggleActivity(item.dataset.habitToggle));
+          item.addEventListener('click', () => toggleActivityGroup(item.dataset.habitToggle.split(',')));
         });
       }
       const habitsSubEl = $('#db-habits-sub');
-      if (habitsSubEl) habitsSubEl.textContent = todayActs.length > 0 ? `${todayActs.filter(a => a.completed).length}/${todayActs.length}` : '';
+      if (habitsSubEl) habitsSubEl.textContent = todayGroups.length > 0 ? `${todayGroups.length - pendingGroups}/${todayGroups.length}` : '';
     }
 
     // ── Diario Grid Render ──
     renderDiarioGrid();
+  }
+
+  function formatMinutes(minutes) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
   }
 
   // Helper: return a colour for a known category tag
@@ -852,17 +880,6 @@
       monthLabel.textContent = `15 ${displayCurrentMonthName} - 14 ${displayNextMonthName} ${diarioYear}`;
     }
 
-    // Build a lookup: dateStr → Set of lowercased activity titles that are completed
-    const completedByDate = {};
-    const allByDate = {};
-    activities.forEach(a => {
-      const key = a.date;
-      if (!allByDate[key])       allByDate[key] = [];
-      if (!completedByDate[key]) completedByDate[key] = [];
-      allByDate[key].push(a.title.toLowerCase());
-      if (a.completed) completedByDate[key].push(a.title.toLowerCase());
-    });
-
     // Lo que se hace en la app marca la matriz sola: sesiones de enfoque terminadas (estudio,
     // Capital Laboral, lectura) en la fila de su materia, y entrenos completos en "Ejercicio".
     const linked = (typeof MatrixCore !== 'undefined')
@@ -876,47 +893,15 @@
       : {};
     const linkedMins = (dateStr, rowLabel) => (linked[dateStr] && linked[dateStr][rowLabel]) || 0;
 
-    // Helper to check if a row's keywords match any activity title on a given date
-    function isDone(dateStr, rowKeys, rowLabel) {
-      if (linkedMins(dateStr, rowLabel) > 0) return true;
-      const done = completedByDate[dateStr] || [];
-      return rowKeys.some(k => done.some(t => t.includes(k)));
-    }
-    function isRowMissed(dateStr, rowKeys) {
-      const matching = activities.find(a =>
-        a.date === dateStr &&
-        !a.deleted_at &&
-        rowKeys.some(k => a.title.toLowerCase().includes(k))
-      );
-      if (!matching) return false;
-      return isActivityMissed(matching);
-    }
-    function hasAct(dateStr, rowKeys) {
-      const all = allByDate[dateStr] || [];
-      return rowKeys.some(k => all.some(t => t.includes(k)));
-    }
-    function getDoneLevel(dateStr, rowKeys, rowLabel) {
-      const matchingActs = activities.filter(a =>
-        a.date === dateStr &&
-        !a.deleted_at &&
-        a.completed &&
-        rowKeys.some(k => a.title.toLowerCase().includes(k))
-      );
-      const extraMins = linkedMins(dateStr, rowLabel);
-      if (matchingActs.length === 0) {
-        return (typeof MatrixCore !== 'undefined') ? MatrixCore.levelForMinutes(extraMins) : 0;
-      }
+    function getDoneLevel(matching, extraMins) {
+      const doneActs = matching.filter(a => a.completed);
+      if (doneActs.length === 0) return MatrixCore.levelForMinutes(extraMins);
       let totalMins = extraMins;
-      matchingActs.forEach(a => {
-        if (a.startTime && a.endTime) {
-          const [sh, sm] = a.startTime.split(':').map(Number);
-          const [eh, em] = a.endTime.split(':').map(Number);
-          const diff = (eh * 60 + em) - (sh * 60 + sm);
-          if (diff > 0) totalMins += diff;
-        }
+      doneActs.forEach(a => {
+        if (a.startTime && a.endTime) totalMins += SyncCore.activityEndMinutes(a) - SyncCore.activityEndMinutes({ endTime: a.startTime });
       });
-      if (matchingActs.length >= 3 || totalMins >= 120) return 3;
-      if (matchingActs.length >= 2 || totalMins >= 60) return 2;
+      if (doneActs.length >= 3 || totalMins >= 120) return 3;
+      if (doneActs.length >= 2 || totalMins >= 60) return 2;
       return 1;
     }
 
@@ -947,27 +932,13 @@
         const monthName = MONTHS_ES[dateObj.getMonth()].substring(0, 3).toLowerCase();
         const isFuture = dateStr > todayStr();
         const isToday  = dateStr === todayStr();
-        const done = isDone(dateStr, row.keys, row.label);
-        const missed = !done && isRowMissed(dateStr, row.keys);
-        const has = hasAct(dateStr, row.keys);
-        const pending = !done && !missed && has;
+        const matching = MatrixCore.rowActivities(activities, dateStr, row.keys);
+        const extraMins = linkedMins(dateStr, row.label);
+        const state = MatrixCore.cellState(matching, isActivityMissed, extraMins);
 
-        let cls = 'act-cell';
-        let statusText = 'sin actividad';
-
-        if (done) {
-          const lvl = getDoneLevel(dateStr, row.keys, row.label);
-          cls += ` done lvl-${lvl}`;
-          statusText = 'realizada';
-        } else if (missed) {
-          cls += ' missed';
-          statusText = 'no realizada';
-        } else if (pending) {
-          cls += ' pending';
-          statusText = 'pendiente';
-        } else {
-          cls += ' empty';
-        }
+        let cls = `act-cell ${state}`;
+        if (state === 'done') cls += ` lvl-${getDoneLevel(matching, extraMins)}`;
+        let statusText = { done: 'realizada', missed: 'no realizada', pending: 'pendiente', empty: 'sin actividad' }[state];
 
         if (isFuture) cls += ' is-future';
         if (isToday)  {
@@ -988,6 +959,7 @@
     table.setAttribute('role', 'grid');
     table.setAttribute('aria-label', 'Matriz del ciclo mensual de hábitos');
     table.innerHTML = html;
+    scrollDiarioToToday(table);
 
     // ── Click or Keyboard Enter/Space to toggle: find matching activity and toggle it ──
     table.querySelectorAll('.act-cell:not(.is-future)').forEach(cell => {
@@ -1054,6 +1026,19 @@
     });
   }
 
+  // En pantallas estrechas la matriz se desplaza: al abrir un ciclo se deja el día de hoy a la vista.
+  // Los re-renderizados posteriores respetan donde la haya dejado el usuario.
+  let diarioScrolledCycle = null;
+  function scrollDiarioToToday(table) {
+    const wrap = table.parentElement;
+    if (!wrap || !wrap.clientWidth) return; // vista oculta: se hará cuando se muestre
+    const cycle = `${diarioYear}-${diarioMonth}`;
+    if (diarioScrolledCycle === cycle) return;
+    diarioScrolledCycle = cycle;
+    const today = table.querySelector('th.day-head.is-today');
+    wrap.scrollLeft = today ? Math.max(0, today.offsetLeft + today.offsetWidth * 3 - wrap.clientWidth) : 0;
+  }
+
   // Lightweight stats-only refresh (no full re-render loop)
   function renderDashboard_stats() {
     const today = todayStr();
@@ -1095,12 +1080,8 @@
     if (a.date < today) return true;
     if (a.date === today) {
       if (!a.endTime && !a.startTime) return false;
-      const compareTime = a.endTime || a.startTime;
-      const [h, m] = compareTime.split(':').map(Number);
       const now = new Date();
-      const currentMin = now.getHours() * 60 + now.getMinutes();
-      const targetMin = h * 60 + m;
-      return currentMin > targetMin;
+      return now.getHours() * 60 + now.getMinutes() > SyncCore.activityEndMinutes(a);
     }
     return false;
   }
@@ -1176,19 +1157,32 @@
     });
   }
 
-  function toggleActivity(id) {
-    const act = activities.find(a => a.id === id);
-    if (!act) return;
-    act.completed = !act.completed;
-    act.updated_at = new Date().toISOString();
-    act.base_version = act.version || 1;
-    act.version = (act.version || 1) + 1;
+  function setActivitiesCompleted(ids, completed) {
+    const wanted = new Set(ids);
+    const nowIso = new Date().toISOString();
+    activities.filter(a => wanted.has(a.id) && !!a.completed !== completed).forEach(act => {
+      act.completed = completed;
+      act.updated_at = nowIso;
+      act.base_version = act.version || 1;
+      act.version = (act.version || 1) + 1;
+      enqueueChange(act);
+    });
     saveActivities(activities);
-    enqueueChange(act);
     renderDashboard();
     renderActivityList();
     renderDiarioGrid();
-    showToast(act.completed ? 'Actividad completada ✓' : 'Actividad pendiente');
+    showToast(completed ? 'Actividad completada ✓' : 'Actividad pendiente');
+  }
+
+  function toggleActivity(id) {
+    const act = activities.find(a => a.id === id);
+    if (act) setActivitiesCompleted([id], !act.completed);
+  }
+
+  // Si falta algún bloque se completan todos; si ya estaban todos, se desmarcan.
+  function toggleActivityGroup(ids) {
+    const items = activities.filter(a => ids.includes(a.id));
+    if (items.length) setActivitiesCompleted(ids, !items.every(a => a.completed));
   }
 
 
@@ -1481,6 +1475,10 @@
       enqueueChange(data);
       showToast('Actividad actualizada');
     } else {
+      if (SyncCore.findDuplicateActivity(activities, data)) {
+        showToast('Ya existe una actividad igual en esa fecha y hora', 'info', 'var(--accent-amber)');
+        return;
+      }
       activities.push(data);
       enqueueChange(data);
       showToast('Actividad creada');
@@ -1571,7 +1569,7 @@
     });
   }
 
-  // ── Web Notification System ──
+  // ── Web & Native Notification System ──
   let scheduledAlarms = [];
 
   // Notificaciones: en el APK la API web `Notification` no existe dentro del WebView, así que se usa
@@ -1579,17 +1577,66 @@
   const NOTIF_ID_FOCUS = 1;
   const NOTIF_ID_MEDITATION = 2;
   const NOTIF_REMINDER_BASE = 100000;
+  const NOTIF_SUMMARY_BASE = 100000; // 100000..100006 reservados para resumen diario; actividades desde +100
   const NOTIF_REMINDER_DAYS = 7;
+
+  const CHANNEL_REMINDERS = 'agenda_reminders';
+  const CHANNEL_SUMMARY = 'agenda_summary';
+  const CHANNEL_TIMERS = 'agenda_timers';
 
   function nativeNotifs() {
     const plugins = window.Capacitor && window.Capacitor.Plugins;
     return (isNativeApp() && plugins && plugins.LocalNotifications) || null;
   }
 
-  function notifyNow(title, body, tag) {
+  let nativeChannelsPromise = null;
+  function ensureNativeChannels() {
+    const ln = nativeNotifs();
+    if (!ln || typeof ln.createChannel !== 'function') return Promise.resolve();
+    if (nativeChannelsPromise) return nativeChannelsPromise;
+    nativeChannelsPromise = Promise.all([
+      ln.createChannel({
+        id: CHANNEL_REMINDERS,
+        name: 'Recordatorios de Actividades',
+        description: 'Avisos previos y hora exacta de inicio de tus actividades',
+        importance: 5,
+        visibility: 1,
+        vibration: true
+      }).catch(() => {}),
+      ln.createChannel({
+        id: CHANNEL_SUMMARY,
+        name: 'Resumen Diario',
+        description: 'Resumen matutino con las actividades pendientes del día',
+        importance: 4,
+        visibility: 1,
+        vibration: true
+      }).catch(() => {}),
+      ln.createChannel({
+        id: CHANNEL_TIMERS,
+        name: 'Enfoque y Meditación',
+        description: 'Fin de sesiones de enfoque, descansos y meditación',
+        importance: 5,
+        visibility: 1,
+        vibration: true
+      }).catch(() => {})
+    ]);
+    return nativeChannelsPromise;
+  }
+
+  function notifyNow(title, body, tag, channelId = CHANNEL_REMINDERS) {
     const ln = nativeNotifs();
     if (ln) {
-      ln.schedule({ notifications: [{ id: Math.floor(Math.random() * 90000) + 10, title, body, schedule: { at: new Date(Date.now() + 500), allowWhileIdle: true } }] }).catch(() => {});
+      ensureNativeChannels()
+        .then(() => ln.schedule({
+          notifications: [{
+            id: Math.floor(Math.random() * 90000) + 10,
+            title,
+            body,
+            channelId,
+            schedule: { at: new Date(Date.now() + 500), allowWhileIdle: true }
+          }]
+        }))
+        .catch(() => {});
       return;
     }
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -1598,16 +1645,17 @@
   }
 
   // Solo nativo: programa (o reprograma) una notificación con id fijo para una hora concreta.
-  function scheduleNativeNotif(id, title, body, at) {
+  function scheduleNativeNotif(id, title, body, at, channelId = CHANNEL_TIMERS) {
     const ln = nativeNotifs();
     if (!ln) return;
     ln.cancel({ notifications: [{ id }] }).catch(() => {})
+      .then(() => ensureNativeChannels())
       .then(() => ln.checkPermissions())
       // Android 13+: el primer aviso pide permiso aunque no se hayan activado los recordatorios.
       .then(p => (p && p.display === 'granted') ? p : ln.requestPermissions())
       .then(p => {
         if (p && p.display === 'granted' && at > Date.now()) {
-          return ln.schedule({ notifications: [{ id, title, body, schedule: { at: new Date(at), allowWhileIdle: true } }] });
+          return ln.schedule({ notifications: [{ id, title, body, channelId, schedule: { at: new Date(at), allowWhileIdle: true } }] });
         }
       })
       .catch(() => {});
@@ -1618,11 +1666,11 @@
     if (ln) ln.cancel({ notifications: [{ id }] }).catch(() => {});
   }
 
-  // id estable por actividad y día, dentro del rango de enteros de Android.
-  function reminderNotifId(actId, dateStr) {
+  // id estable por actividad, día y tipo ('pre' o 'start'), dentro del rango de enteros de Android.
+  function reminderNotifId(actId, dateStr, kind = 'pre') {
     let h = 0;
-    for (const ch of `${actId}|${dateStr}`) h = (h * 31 + ch.charCodeAt(0)) | 0;
-    return NOTIF_REMINDER_BASE + (Math.abs(h) % 1000000000);
+    for (const ch of `${actId}|${dateStr}|${kind}`) h = (h * 31 + ch.charCodeAt(0)) | 0;
+    return NOTIF_REMINDER_BASE + 100 + (Math.abs(h) % 1000000000);
   }
 
   // Programa en Android los recordatorios de los próximos días (funcionan aunque la app esté cerrada).
@@ -1635,7 +1683,16 @@
       if (old.length) await ln.cancel({ notifications: old });
       if (!settings.notifications) return;
 
+      await ensureNativeChannels();
+      const perm = await ln.checkPermissions().catch(() => null);
+      if (!perm || perm.display !== 'granted') return;
+
       const advance = parseInt(settings.alarmAdvance || '5', 10);
+      const sendStartAlert = settings.alarmStartAlert !== false;
+      const sendDailySummary = settings.dailySummary !== false;
+      const summaryTimeStr = settings.dailySummaryTime || '07:30';
+      const [sumH, sumM] = summaryTimeStr.split(':').map(Number);
+
       const now = Date.now();
       const list = [];
       for (let d = 0; d < NOTIF_REMINDER_DAYS; d++) {
@@ -1645,18 +1702,53 @@
         const acts = (typeof SyncCore !== 'undefined' && SyncCore.getAlarmEligibleActivities)
           ? SyncCore.getAlarmEligibleActivities(activities, dateStr)
           : activities.filter(a => a && !a.deleted_at && a.date === dateStr && !a.completed);
-        acts.filter(a => a.startTime && a.alarm !== false).forEach(act => {
+
+        const timedActs = acts.filter(a => a.startTime && a.alarm !== false);
+        timedActs.forEach(act => {
           const [h, m] = act.startTime.split(':').map(Number);
-          const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime() - advance * 60000;
-          if (at <= now) return;
-          const label = advance > 0 ? `en ${advance} min` : 'ahora';
-          list.push({
-            id: reminderNotifId(act.id, dateStr),
-            title: 'Mi Diario – Recordatorio',
-            body: `"${act.title}" comienza ${label} (${act.startTime}${act.endTime ? ' – ' + act.endTime : ''})`,
-            schedule: { at: new Date(at), allowWhileIdle: true },
-          });
+          const startMs = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime();
+          const preMs = startMs - advance * 60000;
+          const timeSpan = `${act.startTime}${act.endTime ? ' – ' + act.endTime : ''}`;
+          const descSnippet = act.description ? ` · ${String(act.description).trim().slice(0, 70)}` : '';
+
+          if (advance > 0 && preMs > now) {
+            list.push({
+              id: reminderNotifId(act.id, dateStr, 'pre'),
+              title: `⏰ En ${advance} min: ${act.title}`,
+              body: `Empieza a las ${timeSpan}${descSnippet}`,
+              channelId: CHANNEL_REMINDERS,
+              schedule: { at: new Date(preMs), allowWhileIdle: true },
+            });
+          }
+
+          if ((advance === 0 || sendStartAlert) && startMs > now) {
+            list.push({
+              id: reminderNotifId(act.id, dateStr, 'start'),
+              title: `🚀 ¡Hora de empezar: ${act.title}!`,
+              body: `${timeSpan}${descSnippet}`,
+              channelId: CHANNEL_REMINDERS,
+              schedule: { at: new Date(startMs), allowWhileIdle: true },
+            });
+          }
         });
+
+        if (sendDailySummary && Number.isFinite(sumH) && Number.isFinite(sumM)) {
+          const summaryAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), sumH, sumM).getTime();
+          const summaryActs = acts
+            .filter(a => !String(a.title || '').toLowerCase().includes('dormir'))
+            .sort((a, b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99'));
+          if (summaryAt > now && summaryActs.length > 0) {
+            const preview = summaryActs.slice(0, 4).map(a => `${a.startTime ? a.startTime + ' ' : ''}${a.title}`).join(' · ');
+            const extra = summaryActs.length > 4 ? ` (+${summaryActs.length - 4} más)` : '';
+            list.push({
+              id: NOTIF_SUMMARY_BASE + d,
+              title: `📅 Agenda de hoy (${summaryActs.length} ${summaryActs.length === 1 ? 'actividad' : 'actividades'})`,
+              body: `${preview}${extra}`,
+              channelId: CHANNEL_SUMMARY,
+              schedule: { at: new Date(summaryAt), allowWhileIdle: true },
+            });
+          }
+        }
       }
       if (list.length) await ln.schedule({ notifications: list });
     } catch (e) {
@@ -1771,10 +1863,36 @@
     if (!settings.notifications) return;
 
     const advance = parseInt(settings.alarmAdvance || '5', 10);
+    const sendStartAlert = settings.alarmStartAlert !== false;
     const now = new Date();
     const todayActivities = (typeof SyncCore !== 'undefined' && SyncCore.getAlarmEligibleActivities)
       ? SyncCore.getAlarmEligibleActivities(activities, todayStr()).filter(a => a.startTime && a.alarm !== false)
       : activities.filter(a => a && !a.deleted_at && a.date === todayStr() && !a.completed && a.startTime && a.alarm !== false);
+
+    const queueWebTrigger = (act, delay, minuteLabel, titlePrefix, tagSuffix) => {
+      if (delay <= 0) return;
+      const timerId = setTimeout(() => {
+        if (isDndActive()) {
+          dndQueue.push({ act, minuteLabel });
+          return;
+        }
+        const body = `"${act.title}" comienza ${minuteLabel} (${act.startTime}${act.endTime ? ' – ' + act.endTime : ''})`;
+
+        // En el APK la notificación ya la programó Android (scheduleNativeReminders).
+        if (!nativeNotifs() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          new Notification(titlePrefix, {
+            body,
+            tag: `${act.id}-${tagSuffix}`,
+            requireInteraction: true,
+          });
+        }
+
+        playAlarmSound();
+        addNotifToPanel(act, minuteLabel);
+        showToast(`⏰ ${act.title} ${minuteLabel}`, 'alarm', 'var(--accent-amber)');
+      }, delay);
+      scheduledAlarms.push(timerId);
+    };
 
     todayActivities.forEach(act => {
       const [h, m] = act.startTime.split(':').map(Number);
@@ -1782,31 +1900,11 @@
       actTime.setHours(h, m, 0, 0);
 
       const alertTime = new Date(actTime.getTime() - advance * 60000);
-      const delay = alertTime.getTime() - now.getTime();
-
-      if (delay > 0) {
-        const timerId = setTimeout(() => {
-          const minuteLabel = advance > 0 ? `en ${advance} min` : 'ahora';
-          if (isDndActive()) {
-            dndQueue.push({ act, minuteLabel });
-            return;
-          }
-          const body = `"${act.title}" comienza ${minuteLabel} (${act.startTime}${act.endTime ? ' – ' + act.endTime : ''})`;
-
-          // En el APK la notificación ya la programó Android (scheduleNativeReminders).
-          if (!nativeNotifs() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            new Notification('Mi Diario – Recordatorio', {
-              body,
-              tag: act.id,
-              requireInteraction: true,
-            });
-          }
-
-          playAlarmSound();
-          addNotifToPanel(act, minuteLabel);
-          showToast(`⏰ ${act.title} ${minuteLabel}`, 'alarm', 'var(--accent-amber)');
-        }, delay);
-        scheduledAlarms.push(timerId);
+      if (advance > 0) {
+        queueWebTrigger(act, alertTime.getTime() - now.getTime(), `en ${advance} min`, 'Mi Diario – Recordatorio', 'pre');
+      }
+      if (advance === 0 || sendStartAlert) {
+        queueWebTrigger(act, actTime.getTime() - now.getTime(), 'ahora', 'Mi Diario – ¡Hora de empezar!', 'start');
       }
     });
   }
@@ -1856,8 +1954,7 @@
         } else {
           settings.notifications = false;
           saveSettings(settings);
-          scheduledAlarms.forEach(id => clearTimeout(id));
-          scheduledAlarms = [];
+          scheduleWebAlarms();
           showToast('Notificaciones desactivadas');
         }
       });
@@ -1896,6 +1993,60 @@
         saveSettings(settings);
         scheduleWebAlarms();
         showToast(`Anticipación: ${e.target.value} minutos`);
+      });
+    }
+
+    const alarmStartToggle = $('#setting-alarm-start');
+    if (alarmStartToggle) {
+      alarmStartToggle.checked = settings.alarmStartAlert !== false;
+      alarmStartToggle.addEventListener('change', (e) => {
+        settings = loadSettings();
+        settings.alarmStartAlert = e.target.checked;
+        saveSettings(settings);
+        scheduleWebAlarms();
+        showToast(e.target.checked ? 'Aviso al empezar activado ✓' : 'Aviso al empezar desactivado');
+      });
+    }
+
+    const dailySummaryToggle = $('#setting-daily-summary');
+    const dailySummaryTime = $('#setting-daily-summary-time');
+    if (dailySummaryToggle) {
+      dailySummaryToggle.checked = settings.dailySummary !== false;
+      dailySummaryToggle.addEventListener('change', (e) => {
+        settings = loadSettings();
+        settings.dailySummary = e.target.checked;
+        saveSettings(settings);
+        scheduleWebAlarms();
+        showToast(e.target.checked ? 'Resumen matutino activado ✓' : 'Resumen matutino desactivado');
+      });
+    }
+    if (dailySummaryTime) {
+      dailySummaryTime.value = settings.dailySummaryTime || '07:30';
+      dailySummaryTime.addEventListener('change', (e) => {
+        settings = loadSettings();
+        settings.dailySummaryTime = e.target.value || '07:30';
+        saveSettings(settings);
+        scheduleWebAlarms();
+        showToast(`Resumen diario a las ${settings.dailySummaryTime}`);
+      });
+    }
+
+    const btnTestNotif = $('#btn-test-notification');
+    if (btnTestNotif) {
+      btnTestNotif.addEventListener('click', async () => {
+        const perm = await requestNotifPermission();
+        if (perm !== 'granted' && perm !== 'default') {
+          showToast('Permiso de notificaciones denegado en el sistema', 'block', 'var(--accent-red)');
+          return;
+        }
+        notifyNow(
+          '🔔 Mi Diario – Prueba de alerta',
+          'Las notificaciones y el canal de recordatorios funcionan correctamente.',
+          'test-notif',
+          CHANNEL_REMINDERS
+        );
+        playAlarmSound();
+        showToast('Notificación de prueba enviada ✓', 'notifications_active', 'var(--accent-teal)');
       });
     }
 
@@ -4988,6 +5139,11 @@ ${nextStepEscaped ? `## Próximo paso\n${nextStepEscaped}\n` : ''}
 
         // Clean if requested
         if (clearExisting) {
+          // El borrado debe viajar al servidor; si no, lo viejo vuelve junto a lo importado.
+          const deletedAt = new Date().toISOString();
+          activities.filter(a => !a.deleted_at && datesToPopulate.includes(a.date)).forEach(a => {
+            enqueueChange({ ...a, collection: 'activities', deleted_at: deletedAt, updated_at: deletedAt, base_version: a.version || 1, version: (a.version || 1) + 1 });
+          });
           activities = activities.filter(a => !datesToPopulate.includes(a.date));
         }
 
@@ -5011,7 +5167,7 @@ ${nextStepEscaped ? `## Próximo paso\n${nextStepEscaped}\n` : ''}
               const taskTitle = rawRows[i][colIdx];
               if (!taskTitle || String(taskTitle).trim() === '') return;
 
-              activities.push({
+              const newAct = {
                 id: uid(),
                 title: String(taskTitle).trim(),
                 date: dateStr,
@@ -5020,8 +5176,13 @@ ${nextStepEscaped ? `## Próximo paso\n${nextStepEscaped}\n` : ''}
                 description: '',
                 priority: 'medium',
                 tags: [],
-                completed: false
-              });
+                completed: false,
+                version: 1,
+                updated_at: new Date().toISOString()
+              };
+              if (SyncCore.findDuplicateActivity(activities, newAct)) return;
+              activities.push(newAct);
+              enqueueChange({ ...newAct, collection: 'activities' });
               addedCount++;
             });
           }
@@ -5073,6 +5234,7 @@ ${nextStepEscaped ? `## Próximo paso\n${nextStepEscaped}\n` : ''}
                 updated_at: new Date().toISOString()
               };
 
+              if (SyncCore.findDuplicateActivity(activities, newAct)) return;
               activities.push(newAct);
               enqueueChange({ ...newAct, collection: 'activities' });
               addedCount++;
@@ -5195,6 +5357,7 @@ ${nextStepEscaped ? `## Próximo paso\n${nextStepEscaped}\n` : ''}
     actions.forEach(action => {
       if (action.type === 'add') {
         if (!action.title) return;
+        if (SyncCore.findDuplicateActivity(activities, { ...action, date: action.date || todayStr() })) return;
         activities.push({
           id: uid(),
           title: action.title,
@@ -8292,7 +8455,12 @@ SIEMPRE devuelve un JSON válido.
     // PC y teléfono se mantienen al día: se sincroniza al volver a la app, al recuperar la red
     // y cada minuto mientras está abierta (la cola offline se sube en cuanto hay conexión).
     const syncIfPossible = () => { if (hasBackend() && loadSession() && navigator.onLine !== false) syncWithBackend(); };
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncIfPossible(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        syncIfPossible();
+        if (settings.notifications) scheduleWebAlarms();
+      }
+    });
     window.addEventListener('online', syncIfPossible);
     setInterval(syncIfPossible, 60000);
 
@@ -8542,7 +8710,18 @@ SIEMPRE devuelve un JSON válido.
     });
   }
 
+  let applyingSchedule = false;
   async function applyScheduleSheetToAgenda() {
+    if (applyingSchedule) return; // doble clic mientras se confirma
+    applyingSchedule = true;
+    try {
+      await runApplyScheduleSheet();
+    } finally {
+      applyingSchedule = false;
+    }
+  }
+
+  async function runApplyScheduleSheet() {
     const startVal = $('#schedule-apply-start')?.value;
     const endVal = $('#schedule-apply-end')?.value;
     if (!startVal || !endVal) {
@@ -8561,7 +8740,7 @@ SIEMPRE devuelve un JSON válido.
     if (replaceExisting) {
       const ok = await confirmAction({
         title: 'Aplicar Horario Semanal a la Agenda',
-        message: `Se programarán las actividades de la tabla entre ${startVal} y ${endVal}, reemplazando las actividades existentes en esas fechas.`,
+        message: `Se programarán las actividades de la tabla entre ${startVal} y ${endVal}, reemplazando las actividades existentes en esas fechas (las que ya coinciden con la tabla se conservan).`,
         confirmLabel: 'Aplicar a mi Agenda'
       });
       if (!ok) return;
@@ -8578,20 +8757,6 @@ SIEMPRE devuelve un JSON válido.
     const dateSet = new Set(datesToPopulate);
     const nowIso = new Date().toISOString();
 
-    if (replaceExisting) {
-      activities.filter(a => a && !a.deleted_at && dateSet.has(a.date)).forEach(a => {
-        enqueueChange({
-          ...a,
-          collection: 'activities',
-          deleted_at: nowIso,
-          updated_at: nowIso,
-          base_version: a.version || 1,
-          version: (a.version || 1) + 1
-        });
-      });
-      activities = activities.filter(a => !a || a.deleted_at || !dateSet.has(a.date));
-    }
-
     const dayKeyByJsDay = {
       0: 'dom',
       1: 'lun',
@@ -8603,7 +8768,7 @@ SIEMPRE devuelve un JSON válido.
     };
 
     const currentSettings = loadSettings();
-    let createdCount = 0;
+    const planned = [];
 
     datesToPopulate.forEach(dateStr => {
       const dObj = new Date(dateStr + 'T12:00:00');
@@ -8639,10 +8804,42 @@ SIEMPRE devuelve un JSON válido.
           updated_at: nowIso
         };
 
-        activities.push(newAct);
-        enqueueChange({ ...newAct, collection: 'activities' });
-        createdCount++;
+        planned.push(newAct);
       });
+    });
+
+    // Lo que ya existe igual se conserva (con su "completada") y no se vuelve a crear.
+    const plannedKeys = new Set(planned.map(SyncCore.activityKey));
+    const keptKeys = new Set();
+    const removed = new Set();
+    activities.filter(a => a && !a.deleted_at && dateSet.has(a.date))
+      .sort((a, b) => Number(!!b.completed) - Number(!!a.completed))
+      .forEach(a => {
+        const key = SyncCore.activityKey(a);
+        if (!replaceExisting || (plannedKeys.has(key) && !keptKeys.has(key))) {
+          keptKeys.add(key);
+          return;
+        }
+        removed.add(a.id);
+        enqueueChange({
+          ...a,
+          collection: 'activities',
+          deleted_at: nowIso,
+          updated_at: nowIso,
+          base_version: a.version || 1,
+          version: (a.version || 1) + 1
+        });
+      });
+    activities = activities.filter(a => !a || !removed.has(a.id));
+
+    let createdCount = 0;
+    planned.forEach(newAct => {
+      const key = SyncCore.activityKey(newAct);
+      if (keptKeys.has(key)) return;
+      keptKeys.add(key);
+      activities.push(newAct);
+      enqueueChange({ ...newAct, collection: 'activities' });
+      createdCount++;
     });
 
     saveActivities(activities);
@@ -9238,6 +9435,7 @@ SIEMPRE devuelve un JSON válido.
     activities = activities.filter(a => !weekDates.has(a.date)).concat(routine);
     saveActivities(activities);
     renderDashboard();
+    scheduleWebAlarms();
     if (loadSession()) syncWithBackend();
     return routine.length;
   }

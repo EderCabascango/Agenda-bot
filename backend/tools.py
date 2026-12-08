@@ -30,7 +30,7 @@ def create_activity(title: str, date: str, config: RunnableConfig, start_time: s
                     end_time: str = "", priority: str = "medium", tags: list[str] | None = None,
                     description: str = "") -> dict:
     """Crea una actividad. priority: high|medium|low. Horas en HH:MM."""
-    return db.upsert_activity(_uid(config), {
+    return db.create_activity_if_new(_uid(config), {
         "title": title, "date": date, "startTime": start_time, "endTime": end_time,
         "priority": priority, "tags": tags or [], "description": description, "completed": False})
 

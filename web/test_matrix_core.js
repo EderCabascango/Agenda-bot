@@ -75,3 +75,18 @@ test('MatrixCore - Vinculación de la matriz', async (t) => {
     assert.equal(M.levelForMinutes(150), 3);
   });
 });
+
+test('cellState: no realizada solo si vencieron todos los bloques', () => {
+  const core = require('./matrix-core.js');
+  const acts = [
+    { title: 'Inglés', date: '2026-12-08', past: true },
+    { title: 'Ingles', date: '2026-12-08', past: false },
+    { title: 'Ingles', date: '2026-12-08', deleted_at: 'x' },
+  ];
+  const matching = core.rowActivities(acts, '2026-12-08', ['inglés']);
+  assert.strictEqual(matching.length, 2);
+  assert.strictEqual(core.cellState(matching, a => a.past), 'pending');
+  assert.strictEqual(core.cellState(matching, () => true), 'missed');
+  assert.strictEqual(core.cellState([{ completed: true }], () => true), 'done');
+  assert.strictEqual(core.cellState([], () => true), 'empty');
+});

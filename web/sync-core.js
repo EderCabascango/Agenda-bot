@@ -599,6 +599,68 @@ function getTopicsForSession(topics, topicIds) {
 
 const mergeCollectionChanges = mergeRemoteChanges;
 
+/**
+ * Dos actividades son la misma si coinciden título, fecha, hora de inicio y hora de fin.
+ * El servidor aplica la misma regla (db.activity_key).
+ */
+function activityKey(a) {
+  return JSON.stringify([
+    String(a.title || '').trim().toLowerCase(), a.date || '', a.startTime || '', a.endTime || ''
+  ]);
+}
+
+function findDuplicateActivity(list, activity) {
+  const key = activityKey(activity);
+  return (list || []).find(a => a && !a.deleted_at && a.id !== activity.id && activityKey(a) === key) || null;
+}
+
+function timeToMinutes(time) {
+  const [h, m] = String(time || '').split(':').map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+}
+
+/** Fin en minutos desde las 00:00 del día de la actividad; 23:00–00:00 termina en 1440. */
+function activityEndMinutes(a) {
+  const start = timeToMinutes(a.startTime);
+  const end = timeToMinutes(a.endTime);
+  if (end === null) return start;
+  return start !== null && end <= start ? end + 1440 : end;
+}
+
+/**
+ * Solo para la vista: une en un grupo los bloques seguidos del mismo título (el siguiente empieza
+ * cuando termina el anterior, sin otra actividad en medio). Los datos no se modifican.
+ */
+function groupConsecutiveActivities(list) {
+  const sorted = [...(list || [])].sort((a, b) =>
+    (a.startTime || '').localeCompare(b.startTime || '') || (a.title || '').localeCompare(b.title || ''));
+  const groups = [];
+  sorted.forEach(a => {
+    const title = String(a.title || '').trim().toLowerCase();
+    const start = timeToMinutes(a.startTime);
+    const end = a.endTime ? activityEndMinutes(a) : null;
+    const prev = groups[groups.length - 1];
+    if (prev && prev.key === title && start !== null && end !== null && prev.end !== null && start <= prev.end) {
+      prev.items.push(a);
+      if (end > prev.end) {
+        prev.end = end;
+        prev.endTime = a.endTime;
+      }
+      return;
+    }
+    groups.push({
+      key: title, title: a.title, items: [a], end,
+      start, startTime: a.startTime || '', endTime: a.endTime || ''
+    });
+  });
+  return groups.map(g => ({
+    ...g,
+    minutes: g.start !== null && g.end !== null ? g.end - g.start : 0,
+    completed: g.items.every(a => a.completed),
+    doneCount: g.items.filter(a => a.completed).length
+  }));
+}
+
 // Exportación compatible con Node.js y Navegadores
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -628,7 +690,11 @@ if (typeof module !== 'undefined' && module.exports) {
     validateMultiCollectionImportPayload,
     prepareMultiCollectionImportChanges,
     getSubjectForSession,
-    getTopicsForSession
+    getTopicsForSession,
+    activityKey,
+    findDuplicateActivity,
+    activityEndMinutes,
+    groupConsecutiveActivities
   };
 }
 if (typeof window !== 'undefined') {
@@ -659,7 +725,11 @@ if (typeof window !== 'undefined') {
     validateMultiCollectionImportPayload,
     prepareMultiCollectionImportChanges,
     getSubjectForSession,
-    getTopicsForSession
+    getTopicsForSession,
+    activityKey,
+    findDuplicateActivity,
+    activityEndMinutes,
+    groupConsecutiveActivities
   };
 }
 

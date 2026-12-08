@@ -1368,8 +1368,10 @@ input:focus, select:focus, textarea:focus {
 }
 .diario-table {
   border-collapse: separate;
-  border-spacing: 3px 3px;
-  min-width: 100%;
+  border-spacing: 2px 3px;
+  table-layout: fixed;
+  width: 100%;
+  min-width: 500px;
   font-size: 0.72rem;
   background: var(--bg-card);
 }
@@ -1382,8 +1384,6 @@ input:focus, select:focus, textarea:focus {
 }
 /* Day number header cells: gray by default, black and bolder on today, dimmed on weekends */
 .diario-table .day-head {
-  width: 24px;
-  min-width: 24px;
   height: 24px;
   font-size: 0.68rem;
   font-weight: 500;
@@ -1405,10 +1405,9 @@ input:focus, select:focus, textarea:focus {
 }
 /* Activity label cells: fixed sticky column, black text on white background, no colored pills */
 .diario-table .act-label {
-  min-width: 130px;
-  max-width: 150px;
+  width: 100px;
   text-align: left;
-  padding: 0 10px;
+  padding: 0 8px;
   height: 26px;
   font-size: 0.75rem;
   font-weight: 600;
@@ -1430,8 +1429,6 @@ input:focus, select:focus, textarea:focus {
 }
 /* Activity data cells: compact and uniform (radius 4px, no shadows, no gradients) */
 .diario-table .act-cell {
-  width: 24px;
-  min-width: 24px;
   height: 26px;
   cursor: pointer;
   background: #F4F4F6;
@@ -1539,7 +1536,7 @@ body.dark-mode .diario-table .act-cell.missed::after {
 /* 5. Hoy: borde negro de 2px (blanco/alto contraste en dark mode) */
 .diario-table .act-cell.is-today-col {
   outline: 2px solid #111111;
-  outline-offset: -2px;
+  outline-offset: 0;
   z-index: 2;
 }
 [data-theme="dark"] .diario-table .act-cell.is-today-col,

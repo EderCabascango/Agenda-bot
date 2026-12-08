@@ -652,3 +652,28 @@ describe('SyncCore - Complete Client Sync Logic Test Suite (Fase 1, 1.5, 1.6)', 
 });
 
 
+
+test('findDuplicateActivity: mismo título, fecha, inicio y fin', () => {
+  const core = require('./sync-core.js');
+  const a = { id: '1', title: 'Fuyu', date: '2026-12-08', startTime: '10:45', endTime: '11:10' };
+  assert.ok(core.findDuplicateActivity([a], { ...a, id: '2', title: ' fuyu ' }));
+  assert.strictEqual(core.findDuplicateActivity([a], { ...a, id: '2', endTime: '11:45' }), null);
+  assert.strictEqual(core.findDuplicateActivity([{ ...a, deleted_at: 'x' }], { ...a, id: '2' }), null);
+});
+
+test('groupConsecutiveActivities: une solo bloques seguidos del mismo título', () => {
+  const core = require('./sync-core.js');
+  const act = (title, startTime, endTime, completed = false) => ({ id: title + startTime, title, startTime, endTime, completed });
+  const groups = core.groupConsecutiveActivities([
+    act('Fuyu', '11:10', '11:45'), act('Fuyu', '10:45', '11:10', true),
+    act('Fuyu', '12:00', '13:00'),
+    act('Benja', '13:00', '14:00'), act('Fuyu', '14:00', '15:00'),
+  ]);
+  assert.deepStrictEqual(groups.map(g => [g.title, g.startTime, g.endTime, g.items.length]), [
+    ['Fuyu', '10:45', '11:45', 2], ['Fuyu', '12:00', '13:00', 1], ['Benja', '13:00', '14:00', 1], ['Fuyu', '14:00', '15:00', 1],
+  ]);
+  assert.strictEqual(groups[0].minutes, 60);
+  assert.strictEqual(groups[0].completed, false);
+  assert.strictEqual(groups[0].doneCount, 1);
+  assert.strictEqual(core.activityEndMinutes({ startTime: '23:00', endTime: '00:00' }), 1440);
+});

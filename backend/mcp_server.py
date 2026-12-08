@@ -37,8 +37,11 @@ def create_activity(
     tags: list[str] | None = None,
     description: str = "",
 ) -> dict:
-    """Crea una nueva tarea/actividad. priority: high|medium|low. Horas en formato HH:MM."""
-    return db.upsert_activity(
+    """Crea una nueva tarea/actividad. priority: high|medium|low. Horas en formato HH:MM.
+
+    Si ya existe una con el mismo título, fecha y horas no crea otra: devuelve la existente con already_existed=true.
+    """
+    return db.create_activity_if_new(
         _uid(),
         {
             "title": title,

@@ -108,5 +108,22 @@
     return minutes > 0 ? 1 : 0;
   }
 
-  return { normalize, findRowByLabel, rowForSubject, exerciseRow, isWorkoutComplete, linkedMinutes, levelForMinutes };
+  /** Actividades de un día que pertenecen a una fila (sin distinguir tildes ni mayúsculas). */
+  function rowActivities(activities, dateStr, keys) {
+    const wanted = (keys || []).map(normalize).filter(Boolean);
+    return (activities || []).filter(a =>
+      a && !a.deleted_at && a.date === dateStr && wanted.some(k => normalize(a.title).includes(k)));
+  }
+
+  /**
+   * Estado de una celda. Con varios bloques el mismo día: realizada si alguno se hizo,
+   * pendiente si alguno aún no ha vencido y no realizada solo si vencieron todos.
+   */
+  function cellState(matching, isMissed, extraMinutes = 0) {
+    if (extraMinutes > 0 || matching.some(a => a.completed)) return 'done';
+    if (!matching.length) return 'empty';
+    return matching.every(isMissed) ? 'missed' : 'pending';
+  }
+
+  return { normalize, findRowByLabel, rowForSubject, exerciseRow, isWorkoutComplete, linkedMinutes, levelForMinutes, rowActivities, cellState };
 });

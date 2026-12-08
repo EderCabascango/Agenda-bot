@@ -931,6 +931,30 @@ def upsert_activity(user_id: str, a: dict, conn: sqlite3.Connection | None = Non
     return upsert_collection_item(user_id, "activities", a, conn=conn)
 
 
+def activity_key(a: dict) -> tuple:
+    """Dos actividades son la misma si coinciden título, fecha, hora de inicio y hora de fin."""
+    return (
+        str(a.get("title") or "").strip().lower(),
+        a.get("date") or "",
+        a.get("startTime") or "",
+        a.get("endTime") or "",
+    )
+
+
+def create_activity_if_new(user_id: str, a: dict) -> dict:
+    """Creación idempotente: si ya existe una actividad igual, la devuelve con already_existed=True."""
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        key = activity_key(a)
+        for existing in list_activities(user_id, a.get("date"), a.get("date"), conn=c):
+            if activity_key(existing) == key:
+                c.commit()
+                return {**existing, "already_existed": True}
+        created = upsert_activity(user_id, a, conn=c)
+        c.commit()
+        return created
+
+
 def delete_activity(user_id: str, act_id: str, conn: sqlite3.Connection | None = None) -> bool:
     """Wrapper para compatibilidad con activities."""
     return delete_collection_item(user_id, "activities", act_id, conn=conn)
@@ -1011,11 +1035,35 @@ def sync_collection(
         nonlocal applied, now
         now = monotonic_utc_now_iso()
 
-        for item in valid_items:
+        # Actividades vivas por fecha, para no crear dos iguales (se carga solo la fecha necesaria).
+        live_by_date: dict[str, dict[str, dict]] = {}
+
+        def _live(day):
+            if day not in live_by_date:
+                live_by_date[day] = {a["id"]: a for a in list_activities(user_id, day, day, conn=c)}
+            return live_by_date[day]
+
+        # Los borrados van primero: un reemplazo (borrar y volver a crear) no cuenta como duplicado.
+        for item in sorted(valid_items, key=lambda i: not i.get("deleted_at")):
             item_id = item["id"]
             existing = get_collection_item(user_id, collection_name, item_id, include_deleted=True, conn=c)
             base_version = item.get("base_version")
             op = item.get("op")
+
+            if collection_name == "activities" and not existing and not item.get("deleted_at") and item.get("date"):
+                key = activity_key(item)
+                twin = next((a for a in _live(item["date"]).values() if activity_key(a) == key), None)
+                if twin:
+                    skipped.append({
+                        "id": item_id,
+                        "collection": collection_name,
+                        "reason": "duplicate",
+                        "server_item": twin
+                    })
+                    # El cliente quita su copia y se queda con la que ya existía.
+                    forced_changes.append(twin)
+                    forced_changes.append({**item, "deleted_at": now, "updated_at": now, "version": 1})
+                    continue
 
             if existing:
                 if op == "create_if_absent":
@@ -1081,6 +1129,12 @@ def sync_collection(
 
             c.execute(sql, tuple(params))
             applied += 1
+
+            if collection_name == "activities":
+                for day_items in live_by_date.values():
+                    day_items.pop(item_id, None)
+                if not deleted_at and item.get("date") in live_by_date:
+                    live_by_date[item["date"]][item_id] = item
 
         if resync_required:
             remote_changes = list_collection(user_id, collection_name, include_deleted=False, conn=c)
