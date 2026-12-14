@@ -170,6 +170,134 @@ def find_free_slots(on_date: str, duration_min: int = 30) -> list[str]:
     return slots
 
 
+PENDING_PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+
+def _pending_view(p: dict, today: str) -> dict:
+    """Añade `overdue`: tiene fecha objetivo pasada y no está hecho."""
+    overdue = bool(p.get("target_date")) and p["target_date"] < today and p.get("status") != "done"
+    return {**p, "overdue": overdue}
+
+
+@mcp.tool()
+def create_pending(items: list[dict]) -> dict:
+    """Crea uno o varios pendientes (tareas sin hora fija) en UNA sola llamada, p. ej. un checklist completo.
+
+    Cada elemento de `items` admite: title (obligatorio), detail (texto opcional),
+    target_date (YYYY-MM-DD, opcional), status (pending|in_progress|done; por defecto pending),
+    category (proyecto o área, p. ej. Fuyu, Personal, Joa) y priority (high|medium|low; por defecto medium).
+    Devuelve los creados en `created` y los que fallaron con su índice en `errors`.
+    """
+    uid = _uid()
+    created, errors = [], []
+    for idx, raw in enumerate(items or []):
+        if not isinstance(raw, dict):
+            errors.append({"index": idx, "error": "Cada pendiente debe ser un objeto"})
+            continue
+        try:
+            created.append(db.upsert_collection_item(uid, "pending_tasks", {
+                "title": raw.get("title", ""),
+                "detail": raw.get("detail", ""),
+                "target_date": raw.get("target_date") or "",
+                "status": raw.get("status") or "pending",
+                "category": raw.get("category") or "",
+                "priority": raw.get("priority") or "medium",
+            }))
+        except ValueError as e:
+            errors.append({"index": idx, "title": raw.get("title", ""), "error": str(e)})
+    return {"created": created, "errors": errors}
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def list_pending(
+    status: str = "",
+    category: str = "",
+    target_date: str = "",
+    today: str = "",
+) -> list[dict]:
+    """Lista los pendientes. Filtros opcionales: status (pending|in_progress|done), category (sin distinguir
+    mayúsculas) y target_date (YYYY-MM-DD, solo los que tienen esa fecha objetivo). Cada uno trae `overdue`
+    si la fecha objetivo ya pasó y no está hecho. `today` (YYYY-MM-DD) fija el día de referencia; por defecto, hoy.
+    """
+    uid = _uid()
+    ref_today = today or date.today().isoformat()
+    cat = category.strip().lower()
+    rows = []
+    for p in db.list_collection(uid, "pending_tasks"):
+        if status and p.get("status") != status:
+            continue
+        if cat and (p.get("category") or "").strip().lower() != cat:
+            continue
+        if target_date and p.get("target_date") != target_date:
+            continue
+        rows.append(_pending_view(p, ref_today))
+    rows.sort(key=lambda p: (p.get("status") == "done", p.get("target_date") or "9999-99-99",
+                             PENDING_PRIORITY_ORDER.get(p.get("priority"), 1)))
+    return rows
+
+
+def _get_pending(uid: str, pending_id: str) -> dict | None:
+    return db.get_collection_item(uid, "pending_tasks", pending_id, include_deleted=False)
+
+
+@mcp.tool()
+def update_pending(
+    pending_id: str,
+    title: str | None = None,
+    detail: str | None = None,
+    target_date: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    priority: str | None = None,
+) -> dict:
+    """Edita un pendiente existente. Solo cambia los campos que pases. Para quitar la fecha objetivo, pasa target_date=""."""
+    uid = _uid()
+    cur = _get_pending(uid, pending_id)
+    if not cur:
+        return {"error": f"No existe o fue eliminado el pendiente {pending_id}"}
+    updates = {"title": title, "detail": detail, "target_date": target_date,
+               "status": status, "category": category, "priority": priority}
+    for key, val in updates.items():
+        if val is not None:
+            cur[key] = val
+    try:
+        return db.upsert_collection_item(uid, "pending_tasks", cur)
+    except ValueError as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def complete_pending(pending_id: str, done: bool = True) -> dict:
+    """Marca un pendiente como hecho (done=true; registra la fecha de completado) o lo devuelve a pendiente (done=false)."""
+    uid = _uid()
+    cur = _get_pending(uid, pending_id)
+    if not cur:
+        return {"error": f"No existe o fue eliminado el pendiente {pending_id}"}
+    cur["status"] = "done" if done else "pending"
+    if not done:
+        cur["completed_at"] = ""
+    return db.upsert_collection_item(uid, "pending_tasks", cur)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+def delete_pending(pending_id: str, confirm: bool = False) -> dict:
+    """Elimina un pendiente (borrado lógico sincronizable).
+
+    Requiere confirm=true; confirma antes con el usuario qué pendiente se va a borrar.
+    """
+    uid = _uid()
+    cur = _get_pending(uid, pending_id)
+    if not cur:
+        return {"error": f"No existe o fue eliminado el pendiente {pending_id}"}
+    if not confirm:
+        return {
+            "confirmation_required": True,
+            "message": f"Confirma con el usuario antes de eliminar el pendiente '{cur.get('title')}' y vuelve a llamar con confirm=true.",
+            "pending": {"id": cur.get("id"), "title": cur.get("title"), "target_date": cur.get("target_date")},
+        }
+    return {"deleted": db.delete_collection_item(uid, "pending_tasks", pending_id), "id": pending_id, "title": cur.get("title")}
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def get_profile() -> dict:
     """Devuelve la información del perfil del dueño de la agenda (nombre, correo, rol)."""

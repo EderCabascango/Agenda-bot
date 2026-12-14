@@ -460,6 +460,7 @@
 
   // ── Dashboard Rendering (Taskly Editorial) ──
   function renderDashboard() {
+    renderPendingWidget();
     const today = todayStr();
     const todayActs = (typeof SyncCore !== 'undefined' && SyncCore.getActiveDashboardActivities)
       ? SyncCore.getActiveDashboardActivities(activities, today)
@@ -5625,7 +5626,8 @@ SIEMPRE devuelve un JSON válido.
     learning_notes: 'Nota de Aprendizaje',
     workout_routines: 'Rutina de Ejercicio',
     workouts: 'Entreno',
-    notes: 'Apunte'
+    notes: 'Apunte',
+    pending_tasks: 'Pendiente'
   };
 
   // Una sola sincronización a la vez: si llega otra petición mientras hay una en curso,
@@ -5669,7 +5671,8 @@ SIEMPRE devuelve un JSON válido.
       learning_notes: queue.filter(q => q.collection === 'learning_notes'),
       workout_routines: queue.filter(q => q.collection === 'workout_routines'),
       workouts: queue.filter(q => q.collection === 'workouts'),
-      notes: queue.filter(q => q.collection === 'notes')
+      notes: queue.filter(q => q.collection === 'notes'),
+      pending_tasks: queue.filter(q => q.collection === 'pending_tasks')
     };
 
     try {
@@ -5785,6 +5788,10 @@ SIEMPRE devuelve un JSON válido.
       mergeCol(loadNotes(), 'notes', (m) => {
         saveNotes(m);
         refreshNotesEverywhere();
+      });
+      mergeCol(loadPending(), 'pending_tasks', (m) => {
+        savePending(m);
+        refreshPendingEverywhere();
       });
       mergeCol(loadWorkouts(), 'workouts', (m) => {
         saveWorkouts(m);
@@ -7412,7 +7419,7 @@ SIEMPRE devuelve un JSON válido.
     const box = $('#cal-day-notes');
     if (!box || typeof NotesCore === 'undefined') return;
     const notes = NotesCore.notesForDate(activeNotes(), calSelectedDate);
-    box.innerHTML = `
+    box.innerHTML = `${dayPendingHTML()}
       <div class="day-notes-head">
         <h5>Apuntes del día (${notes.length})</h5>
         <button type="button" class="btn-text" data-new-note-date="${escHTML(calSelectedDate)}">+ Apunte</button>
@@ -7626,6 +7633,280 @@ SIEMPRE devuelve un JSON válido.
     const search = $('#notes-search');
     if (search) search.value = '';
     switchView('notes');
+  }
+
+  // ── Pendientes: tareas por hacer sin hora fija (estado, categoría, prioridad, fecha objetivo opcional) ──
+  const PENDING_KEY = 'diary_pending_tasks';
+  let pendingEditing = null;
+  let pendingShowDone = false;   // "ver hechos" dentro del panel
+  let pendingPanelOpen = false;
+  let pendingPinned = false;     // panel abierto por clic: no se cierra al salir con el mouse
+
+  function loadPending() {
+    return safeStorageGet(PENDING_KEY, []);
+  }
+  function savePending(list) {
+    safeStorageSet(PENDING_KEY, list);
+  }
+  function activePending() {
+    return typeof PendingCore !== 'undefined' ? PendingCore.alive(loadPending()) : [];
+  }
+
+  function upsertPending(p) {
+    const list = loadPending();
+    const idx = list.findIndex(x => x.id === p.id);
+    if (idx === -1) list.push(p); else list[idx] = p;
+    savePending(list);
+    enqueueChange({ ...p, collection: 'pending_tasks' });
+  }
+
+  function refreshPendingEverywhere() {
+    renderPendingWidget();
+    renderCalDayNotes();
+  }
+
+  function formatPendingDate(iso) {
+    const [, m, d] = String(iso || '').split('-');
+    return d && m ? `${d}/${m}` : '';
+  }
+
+  function pendingCheckIcon(p) {
+    return p.status === 'done' ? 'check_circle' : 'radio_button_unchecked';
+  }
+
+  function pendingPanelRowHTML(p, today) {
+    const done = p.status === 'done';
+    const overdue = PendingCore.isOverdue(p, today);
+    return `<div class="pending-row ${done ? 'is-done' : ''} ${overdue ? 'is-overdue' : ''}" data-pending-id="${escHTML(p.id)}">
+      <button type="button" class="pending-check material-icons-round" data-pending-toggle="${escHTML(p.id)}" aria-pressed="${done}" aria-label="${done ? 'Reabrir' : 'Marcar como hecho'}">${pendingCheckIcon(p)}</button>
+      <button type="button" class="pending-row-open" data-pending-open="${escHTML(p.id)}">
+        <span class="pending-title">${escHTML(p.title)}</span>
+        <span class="pending-meta">
+          ${overdue ? '<span class="pending-date is-overdue">Vencida</span>' : ''}
+          ${p.target_date ? `<span class="pending-date ${overdue ? 'is-overdue' : ''}">${escHTML(formatPendingDate(p.target_date))}</span>` : ''}
+          ${p.category ? `<span class="pending-chip">${escHTML(p.category)}</span>` : ''}
+        </span>
+      </button>
+    </div>`;
+  }
+
+  /** Bloque "Pendientes" de la vista principal: contador en reposo y panel con la lista al pasar el mouse / tocar. */
+  function renderPendingWidget() {
+    if (typeof PendingCore === 'undefined') return;
+    const all = activePending();
+    const today = todayStr();
+    // Las vencidas tienen las fechas más antiguas, así que el orden por fecha las deja arriba.
+    const open = PendingCore.sortPending(all.filter(p => p.status !== 'done'));
+    const done = PendingCore.sortPending(all.filter(p => p.status === 'done'));
+    const count = $('#pending-widget-count');
+    if (count) count.textContent = `· ${open.length}`;
+    const body = $('#pending-panel-body');
+    if (!body) return;
+    const list = pendingShowDone ? open.concat(done) : open;
+    body.innerHTML = `
+      <div class="pending-panel-head">
+        <h4>Pendientes</h4>
+        <button type="button" class="btn-text" data-pending-show-done>${pendingShowDone ? 'ocultar hechos' : `ver hechos (${done.length})`}</button>
+      </div>
+      <div class="pending-panel-list">
+        ${list.length ? list.map(p => pendingPanelRowHTML(p, today)).join('') : '<p class="workout-muted pending-panel-empty">No tienes pendientes abiertos.</p>'}
+      </div>
+      <form class="pending-quick" id="pending-quick-form">
+        <input type="text" id="pending-quick-title" maxlength="200" placeholder="Nuevo pendiente…" aria-label="Título del nuevo pendiente" />
+        <button type="submit" class="btn-outline">+ Agregar</button>
+      </form>`;
+  }
+
+  function setPendingPanel(open) {
+    pendingPanelOpen = open;
+    $('#pending-widget')?.classList.toggle('is-open', open);
+    $('#pending-widget-btn')?.setAttribute('aria-expanded', String(open));
+  }
+
+  function quickAddPending() {
+    const input = $('#pending-quick-title');
+    const title = (input?.value || '').trim();
+    if (!title) return;
+    const err = PendingCore.validate({ title });
+    if (err) { showToast(err, 'error', 'var(--accent-amber)'); return; }
+    const nowIso = new Date().toISOString();
+    upsertPending({
+      id: uid(), title, detail: '', target_date: '', status: 'pending', category: '', priority: 'medium',
+      completed_at: '', created_at: nowIso, updated_at: nowIso, version: 1
+    });
+    showToast('Pendiente creado ✓', 'task_alt', 'var(--accent-amber)');
+    refreshPendingEverywhere();
+    $('#pending-quick-title')?.focus();
+  }
+
+  /** Bloque de la vista del día: pendientes con fecha objetivo en el día seleccionado, arriba del calendario. */
+  function dayPendingHTML() {
+    if (typeof PendingCore === 'undefined') return '';
+    const items = PendingCore.forDate(activePending(), calSelectedDate);
+    const open = items.filter(p => p.status !== 'done').length;
+    return `<div class="day-pending">
+      <div class="day-notes-head">
+        <h5>Pendientes para este día (${open})</h5>
+        <button type="button" class="btn-text" data-new-pending-date="${escHTML(calSelectedDate)}">+ Pendiente</button>
+      </div>
+      ${items.map(p => `<div class="day-pending-item ${p.status === 'done' ? 'is-done' : ''}">
+        <button type="button" class="pending-check material-icons-round" data-pending-toggle="${escHTML(p.id)}" aria-pressed="${p.status === 'done'}" aria-label="${p.status === 'done' ? 'Reabrir' : 'Marcar como hecho'}">${pendingCheckIcon(p)}</button>
+        <button type="button" class="day-pending-open" data-open-pending="${escHTML(p.id)}">${escHTML(p.title)}</button>
+      </div>`).join('')}
+    </div>`;
+  }
+
+  function openPendingEditor(pendingId = null, presetDate = '') {
+    const p = pendingId ? activePending().find(x => x.id === pendingId) : null;
+    pendingEditing = { id: p ? p.id : null };
+    $('#pending-editor-heading').textContent = p ? 'Editar pendiente' : 'Nuevo pendiente';
+    $('#pending-editor-title').value = p ? p.title || '' : '';
+    $('#pending-editor-detail').value = p ? p.detail || '' : '';
+    $('#pending-editor-status').value = p ? p.status || 'pending' : 'pending';
+    $('#pending-editor-priority').value = p ? p.priority || 'medium' : 'medium';
+    $('#pending-editor-date').value = p ? p.target_date || '' : presetDate;
+    $('#pending-editor-category').value = p ? p.category || '' : '';
+    $('#pending-category-options').innerHTML = PendingCore.categories(activePending())
+      .map(c => `<option value="${escHTML(c)}"></option>`).join('');
+    $('#pending-editor-delete').hidden = !p;
+    $('#pending-editor-errors').hidden = true;
+    $('#pending-editor-overlay').classList.add('open');
+    setTimeout(() => $('#pending-editor-title').focus(), 50);
+  }
+
+  function closePendingEditor() {
+    $('#pending-editor-overlay').classList.remove('open');
+    pendingEditing = null;
+  }
+
+  function savePendingFromEditor() {
+    if (!pendingEditing) return;
+    const data = {
+      title: $('#pending-editor-title').value.trim(),
+      detail: $('#pending-editor-detail').value.replace(/\s+$/, ''),
+      status: $('#pending-editor-status').value,
+      priority: $('#pending-editor-priority').value,
+      target_date: $('#pending-editor-date').value || '',
+      category: $('#pending-editor-category').value.trim()
+    };
+    const err = PendingCore.validate(data);
+    if (err) {
+      const errs = $('#pending-editor-errors');
+      errs.textContent = err;
+      errs.hidden = false;
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const isNew = !pendingEditing.id;
+    let p;
+    if (!isNew) {
+      const prev = loadPending().find(x => x.id === pendingEditing.id);
+      // Conserva la fecha de completado si ya estaba hecho; si se completa ahora, la fija.
+      const completedAt = data.status !== 'done' ? '' : (prev.status === 'done' ? prev.completed_at || nowIso : nowIso);
+      p = { ...prev, ...data, completed_at: completedAt, updated_at: nowIso, base_version: prev.version || 1, version: (prev.version || 1) + 1 };
+    } else {
+      p = { id: uid(), ...data, completed_at: data.status === 'done' ? nowIso : '', created_at: nowIso, updated_at: nowIso, version: 1 };
+    }
+    upsertPending(p);
+    closePendingEditor();
+    showToast(isNew ? 'Pendiente creado ✓' : 'Pendiente guardado ✓', 'task_alt', 'var(--accent-amber)');
+    refreshPendingEverywhere();
+  }
+
+  async function deletePendingFromEditor() {
+    if (!pendingEditing || !pendingEditing.id) return;
+    const prev = loadPending().find(x => x.id === pendingEditing.id);
+    if (!prev) return;
+    if (!await confirmAction({ title: 'Eliminar pendiente', message: `Se eliminará "${prev.title}" en todos tus dispositivos.`, confirmLabel: 'Eliminar' })) return;
+    const nowIso = new Date().toISOString();
+    upsertPending({ ...prev, deleted_at: nowIso, updated_at: nowIso, base_version: prev.version || 1, version: (prev.version || 1) + 1 });
+    closePendingEditor();
+    refreshPendingEverywhere();
+  }
+
+  /** Marca hecho / reabre con un toque (desde la lista o desde la vista del día). */
+  function togglePendingDone(id) {
+    const prev = loadPending().find(x => x.id === id);
+    if (!prev || prev.deleted_at) return;
+    const nowIso = new Date().toISOString();
+    const next = PendingCore.toggleDone(prev, nowIso);
+    upsertPending({ ...next, updated_at: nowIso, base_version: prev.version || 1, version: (prev.version || 1) + 1 });
+    if (next.status === 'done') showToast('Pendiente hecho ✓', 'task_alt', 'var(--accent-teal)');
+    refreshPendingEverywhere();
+  }
+
+  function initPendingModule() {
+    const widget = $('#pending-widget');
+    const btn = $('#pending-widget-btn');
+    const panel = $('#pending-panel');
+    // En equipos con mouse se abre al pasar el cursor; en el celular se abre y cierra con un toque.
+    const canHover = typeof matchMedia === 'function' && matchMedia('(hover: hover)').matches;
+    let closeTimer = null;
+
+    btn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (canHover && pendingPanelOpen && !pendingPinned) { pendingPinned = true; return; }
+      const open = !pendingPanelOpen;
+      pendingPinned = open;
+      setPendingPanel(open);
+    });
+
+    if (canHover) {
+      widget?.addEventListener('mouseenter', () => {
+        clearTimeout(closeTimer);
+        if (!pendingPanelOpen) setPendingPanel(true);
+      });
+      // Pequeño retraso para que el panel no se cierre al pasar de la tarjeta al panel.
+      widget?.addEventListener('mouseleave', () => {
+        if (pendingPinned) return;
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => setPendingPanel(false), 300);
+      });
+    }
+
+    document.addEventListener('click', (e) => {
+      if (!pendingPanelOpen || e.target.closest?.('#pending-widget')) return;
+      pendingPinned = false;
+      setPendingPanel(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && pendingPanelOpen) { pendingPinned = false; setPendingPanel(false); }
+    });
+
+    // Clics dentro del panel: no llegan al cierre por clic fuera (el contenido se re-dibuja al marcar).
+    panel?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target.closest('[data-pending-show-done]')) { pendingShowDone = !pendingShowDone; renderPendingWidget(); return; }
+      const tog = e.target.closest('[data-pending-toggle]');
+      if (tog) { togglePendingDone(tog.dataset.pendingToggle); return; }
+      const open = e.target.closest('[data-pending-open]');
+      if (open) {
+        pendingPinned = false;
+        setPendingPanel(false);
+        openPendingEditor(open.dataset.pendingOpen);
+      }
+    });
+    panel?.addEventListener('submit', (e) => {
+      if (e.target.id !== 'pending-quick-form') return;
+      e.preventDefault();
+      quickAddPending();
+    });
+
+    $('#pending-editor-close')?.addEventListener('click', closePendingEditor);
+    $('#pending-editor-cancel')?.addEventListener('click', closePendingEditor);
+    $('#pending-editor-save')?.addEventListener('click', savePendingFromEditor);
+    $('#pending-editor-delete')?.addEventListener('click', deletePendingFromEditor);
+
+    $('#cal-day-notes')?.addEventListener('click', (e) => {
+      const tog = e.target.closest('[data-pending-toggle]');
+      if (tog) { togglePendingDone(tog.dataset.pendingToggle); return; }
+      const open = e.target.closest('[data-open-pending]');
+      if (open) { openPendingEditor(open.dataset.openPending); return; }
+      const add = e.target.closest('[data-new-pending-date]');
+      if (add) openPendingEditor(null, add.dataset.newPendingDate);
+    });
+
+    renderPendingWidget();
   }
 
   function initNotesModule() {
@@ -8362,6 +8643,7 @@ SIEMPRE devuelve un JSON válido.
     initWorkoutModule();
     initNotesModule();
     initNotesGraph();
+    initPendingModule();
     updateFocusUIBadges();
 
     renderProfileUI();

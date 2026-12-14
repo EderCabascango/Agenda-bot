@@ -503,7 +503,7 @@ function migrateLegacyQueue(legacyQueue, defaultCollection = 'activities') {
  * Genera un backup JSON completo estructurado con las 5 colecciones bajo schema_version: 2.
  */
 // Colecciones sincronizadas, en el orden en que se exportan e importan.
-const SYNC_COLLECTIONS = ['activities', 'subjects', 'topics', 'focus_sessions', 'learning_notes', 'workout_routines', 'workouts', 'notes'];
+const SYNC_COLLECTIONS = ['activities', 'subjects', 'topics', 'focus_sessions', 'learning_notes', 'workout_routines', 'workouts', 'notes', 'pending_tasks'];
 
 function pickCollections(source = {}) {
   const out = {};

@@ -264,6 +264,19 @@ def _migrate_schema_if_needed(conn: sqlite3.Connection, db_path: str):
         conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_user_sync ON notes (user_id, updated_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_user_date ON notes (user_id, date)")
 
+    # 6d. Pendientes: tareas por hacer sin hora fija (estado, categoría, prioridad y fecha objetivo opcional)
+    if "pending_tasks" not in existing_tables:
+        conn.execute(
+            """CREATE TABLE pending_tasks (
+                user_id TEXT NOT NULL, id TEXT NOT NULL, title TEXT DEFAULT '', detail TEXT DEFAULT '',
+                target_date TEXT DEFAULT '', status TEXT DEFAULT 'pending', category TEXT DEFAULT '',
+                priority TEXT DEFAULT 'medium', created_at TEXT DEFAULT '', completed_at TEXT DEFAULT '',
+                updated_at TEXT DEFAULT '', deleted_at TEXT DEFAULT NULL, version INTEGER DEFAULT 1,
+                PRIMARY KEY (user_id, id))"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pending_tasks_user_sync ON pending_tasks (user_id, updated_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pending_tasks_user_target ON pending_tasks (user_id, target_date)")
+
     # 6. Perfil del usuario (tabla nueva y aditiva: no toca datos existentes)
     if "profiles" not in existing_tables:
         conn.execute(
@@ -414,6 +427,21 @@ COLLECTION_SCHEMAS["notes"] = {
     },
     "order_by": "updated_at DESC"
 }
+COLLECTION_SCHEMAS["pending_tasks"] = {
+    "table": "pending_tasks",
+    "primary_key": ["user_id", "id"],
+    "columns": {
+        "title": {"type": str, "max_length": 200, "default": "", "sql_col": "title"},
+        "detail": {"type": str, "max_length": 5000, "default": "", "sql_col": "detail"},
+        "target_date": {"type": str, "max_length": 10, "default": "", "sql_col": "target_date"},
+        "status": {"type": str, "enum": ["pending", "in_progress", "done"], "default": "pending", "sql_col": "status"},
+        "category": {"type": str, "max_length": 60, "default": "", "sql_col": "category"},
+        "priority": {"type": str, "enum": ["high", "medium", "low"], "default": "medium", "sql_col": "priority"},
+        "created_at": {"type": str, "max_length": 50, "default": "", "sql_col": "created_at"},
+        "completed_at": {"type": str, "max_length": 50, "default": "", "sql_col": "completed_at"},
+    },
+    "order_by": "updated_at DESC"
+}
 WHITELISTED_COLLECTIONS = set(COLLECTION_SCHEMAS.keys())
 
 MAX_CHECKLIST_ITEMS = 200
@@ -458,6 +486,27 @@ def sanitize_note(note: dict) -> dict:
     if not str(note.get("title") or "").strip() and not str(note.get("content") or "").strip() and not clean_items:
         raise ValueError("El apunte está vacío: escribe un título, texto o alguna tarea")
     return {"checklist": clean_items, "tags": clean_tags, "date": date, "pinned": 1 if note.get("pinned") else 0}
+
+
+def sanitize_pending(item: dict) -> dict:
+    """Valida un pendiente y fija las fechas automáticas: creación y completado (solo al marcarlo Hecho)."""
+    title = str(item.get("title") or "").strip()
+    if not title:
+        raise ValueError("El pendiente necesita un título")
+    target = str(item.get("target_date") or "")
+    if target:
+        try:
+            datetime.strptime(target, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("La fecha objetivo del pendiente debe ser AAAA-MM-DD")
+    now = utc_now_iso()
+    done = item.get("status") == "done"
+    return {
+        "title": title,
+        "category": str(item.get("category") or "").strip(),
+        "created_at": item.get("created_at") or now,
+        "completed_at": (item.get("completed_at") or now) if done else "",
+    }
 
 
 MAX_EXERCISES = 40
@@ -720,6 +769,9 @@ def validate_and_sanitize_item(collection_name: str, item: dict) -> tuple[dict |
             sanitized.update(sanitize_note(sanitized))
         except ValueError as e:
             return None, str(e), []
+
+    if collection_name == "pending_tasks" and not sanitized.get("deleted_at"):
+        sanitized.update(sanitize_pending(sanitized))
 
     if collection_name in ("workout_routines", "workouts") and not sanitized.get("deleted_at"):
         try:

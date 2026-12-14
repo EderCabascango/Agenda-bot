@@ -2729,6 +2729,26 @@ body.is-logged-out > *:not(.login-screen):not(#toast) { display: none !important
 .day-note-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 8px 10px; margin-bottom: 6px; color: var(--text-primary); font-size: 0.85rem; cursor: pointer; }
 .day-note-item .material-icons-round { font-size: 18px; color: var(--accent-amber); }
 .day-note-item span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ══════════ Pendientes: tareas por hacer sin hora fija ══════════ */
+.pending-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); margin-bottom: 8px; cursor: pointer; }
+.pending-row:focus-visible { outline: 2px solid var(--accent-amber); outline-offset: 2px; }
+.pending-row.is-overdue { border-color: #E5484D; box-shadow: inset 3px 0 0 #E5484D; }
+.pending-row.is-done .pending-title { text-decoration: line-through; color: var(--text-secondary); }
+.pending-check { background: none; border: none; cursor: pointer; font-size: 26px; line-height: 1; color: var(--accent-amber); min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; padding: 0; flex-shrink: 0; }
+.pending-row.is-done .pending-check { color: var(--accent-teal); }
+.pending-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.pending-title { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.pending-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.75rem; color: var(--text-secondary); }
+.pending-chip, .pending-prio { padding: 2px 8px; border-radius: var(--radius-pill); border: 1px solid var(--border-subtle); }
+.pending-prio-high { color: var(--text-primary); border-color: var(--text-primary); font-weight: 700; }
+.pending-prio-low { opacity: 0.7; }
+.pending-date.is-overdue { color: #E5484D; font-weight: 700; }
+.day-pending { margin-bottom: 14px; }
+.day-pending-item { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.day-pending-item .pending-check { font-size: 22px; min-width: 36px; min-height: 36px; }
+.day-pending-open { flex: 1; min-width: 0; text-align: left; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 8px 10px; color: var(--text-primary); font-size: 0.85rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day-pending-item.is-done .day-pending-open { text-decoration: line-through; opacity: 0.6; }
 .agenda-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .agenda-notes-link { display: inline-flex; align-items: center; gap: 4px; font-size: 0.75rem; font-weight: 700; color: var(--text-secondary); white-space: nowrap; }
 .agenda-notes-link .material-icons-round { font-size: 16px; color: var(--accent-amber); }
@@ -3481,3 +3501,17 @@ body.is-logged-out > *:not(.login-screen):not(#toast) { display: none !important
   font-family: monospace;
 }
 
+
+.pending-widget { position: relative; }
+.pending-widget-btn { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; padding: 4px 0; cursor: pointer; font-size: 0.8rem; font-weight: 700; color: var(--text-primary); white-space: nowrap; }
+.pending-widget-btn .material-icons-round { font-size: 16px; color: var(--accent-amber); }
+.pending-widget-count { color: var(--text-secondary); font-weight: 600; }
+.pending-panel { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; width: min(340px, 88vw); max-height: 60vh; overflow-y: auto; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); padding: 12px; }
+.pending-widget.is-open .pending-panel { display: block; }
+.pending-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.pending-panel-head h4 { font-size: 0.9rem; font-weight: 800; color: var(--text-primary); }
+.pending-panel-empty { font-size: 0.85rem; padding: 6px 0; }
+.pending-row-open { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; background: none; border: none; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.pending-quick { display: flex; gap: 8px; margin-top: 10px; }
+.pending-quick input { flex: 1; min-width: 0; }
+.agenda-notes-link-bottom { margin-top: 12px; width: 100%; justify-content: center; padding: 8px 0; }

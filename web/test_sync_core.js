@@ -522,7 +522,7 @@ describe('SyncCore - Complete Client Sync Logic Test Suite (Fase 1, 1.5, 1.6)', 
     });
 
     test('Respaldo e importación incluyen rutinas y entrenos de ejercicio', () => {
-      assert.deepEqual(SyncCore.SYNC_COLLECTIONS.slice(-3), ['workout_routines', 'workouts', 'notes']);
+      assert.deepEqual(SyncCore.SYNC_COLLECTIONS.slice(-4), ['workout_routines', 'workouts', 'notes', 'pending_tasks']);
       const exp = SyncCore.exportAllCollections({
         workout_routines: [{ id: 'rut-1', name: 'Empuje', exercises: [] }],
         workouts: [{ id: 'ent-1', date: '2026-10-19', exercises: [] }]
